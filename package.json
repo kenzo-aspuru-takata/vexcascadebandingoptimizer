@@ -1,0 +1,14 @@
+{
+  "name": "cascade-band-optimizer",
+  "version": "0.1.0",
+  "description": "Physics engine, optimizer and visual rig editor for rubber-band / latex-tubing assist on VEX-style cascade lifts.",
+  "type": "module",
+  "main": "lib/cascade-band.mjs",
+  "exports": "./lib/cascade-band.mjs",
+  "scripts": {
+    "build": "node scripts/build-lib.mjs",
+    "test": "node scripts/build-lib.mjs && node --test tests/engine.test.mjs"
+  },
+  "engines": { "node": ">=18" },
+  "keywords": ["vex", "robotics", "cascade-lift", "rubber-band", "optimization", "physics"]
+}

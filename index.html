@@ -1,0 +1,1735 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cascade Lift Band Optimizer</title>
+<style>
+:root{--bg:#f5f4ef;--panel:#ffffff;--ink:#1e1e1c;--mut:#6d6b64;--line:#e2e0d8;--acc:#d9480f;--blue:#1971c2;--grn:#2f9e44;--gray:#8a8880;--soft:#efeee8}
+@media (prefers-color-scheme:dark){:root{--bg:#151514;--panel:#1f1e1c;--ink:#ecebe5;--mut:#9b9990;--line:#33322e;--soft:#272623;--gray:#77756e}}
+*{box-sizing:border-box}
+body{margin:0;font:13px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--ink)}
+header{padding:10px 16px;border-bottom:1px solid var(--line);display:flex;gap:14px;align-items:baseline;flex-wrap:wrap}
+header h1{font-size:16px;margin:0}
+header span{color:var(--mut)}
+.wrap{display:grid;grid-template-columns:340px 1fr;min-height:calc(100vh - 44px)}
+aside{border-right:1px solid var(--line);padding:6px 12px 30px;overflow:auto;max-height:calc(100vh - 44px)}
+main{padding:12px;display:grid;grid-template-columns:minmax(320px,430px) 1fr;gap:12px;align-content:start}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px}
+.card h3{margin:0 0 6px;font-size:13px}
+details{border-bottom:1px solid var(--line);padding:4px 0 8px}
+summary{font-weight:600;cursor:pointer;padding:6px 0;font-size:13.5px}
+.row{display:flex;align-items:center;gap:6px;margin:3px 0}
+.row label{flex:1;color:var(--mut)}
+.row .u{width:28px;color:var(--mut);font-size:11px}
+input[type=number],select,textarea{background:var(--soft);color:var(--ink);border:1px solid var(--line);border-radius:5px;padding:3px 5px;font:inherit}
+input[type=number]{width:74px}
+select{max-width:190px}
+textarea{width:100%;font:12px ui-monospace,Menlo,monospace}
+button{font:inherit;padding:5px 10px;border-radius:6px;border:1px solid var(--line);background:var(--soft);color:var(--ink);cursor:pointer}
+button.pri{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:600}
+button:disabled{opacity:.5}
+.band{border:1px solid var(--line);border-radius:7px;padding:6px 8px;margin:6px 0;background:var(--soft)}
+.band .hd{display:flex;align-items:center;gap:6px;font-weight:600}
+.band .hd .sw{width:10px;height:10px;border-radius:3px}
+.band .hd button{margin-left:auto;padding:1px 7px}
+.band input[type=number]{width:62px;background:var(--panel)}
+.band select{background:var(--panel)}
+.chk{display:flex;flex-wrap:wrap;gap:4px 10px;margin:4px 0}
+.chk label{color:var(--ink)}
+.note{color:var(--mut);font-size:11.5px;margin:4px 0}
+canvas{display:block;width:100%}
+.readout{display:grid;grid-template-columns:1fr 1fr;gap:2px 10px;font-variant-numeric:tabular-nums;margin-top:6px}
+.readout div{display:flex;justify-content:space-between}
+.readout b{font-weight:600}
+.ctl{display:flex;gap:8px;align-items:center;margin-top:6px}
+.ctl input[type=range]{flex:1}
+.charts{display:grid;gap:12px}
+.kpis{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:6px}
+.kpi{background:var(--soft);border-radius:7px;padding:6px 10px;min-width:110px}
+.kpi .v{font-size:18px;font-weight:650;font-variant-numeric:tabular-nums}
+.kpi .l{font-size:11px;color:var(--mut)}
+pre.sheet{white-space:pre-wrap;font:12px/1.5 ui-monospace,Menlo,monospace;margin:0}
+.prog{height:4px;background:var(--soft);border-radius:2px;overflow:hidden;margin:6px 0}
+.prog i{display:block;height:100%;width:0;background:var(--acc)}
+@media (max-width:980px){.wrap{grid-template-columns:1fr}aside{max-height:none;border-right:0}main{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header><h1>Cascade Lift Band Optimizer</h1><span>Physics model of a VEX cascade lift (strings and pulleys) with rubber band, latex tubing and string routing, plus an optimizer that flattens the force over the full height.</span></header>
+<div class="wrap">
+<aside id="side">
+  <details open><summary>Lift geometry &amp; masses</summary><div id="liftForm"></div></details>
+  <details open><summary>Drive (winch &amp; motors)</summary><div id="driveForm"></div></details>
+  <details open><summary>Elastic elements</summary>
+    <div class="note">Each element pulls a stage up relative to the stage below it, through a string over that stage's top pulley. <b>Preload</b> is how far it's already stretched with the lift fully down. A <b>side-pull bridle</b> adds a second band that pulls the main band's midpoint sideways, which softens the system like extra band length does. It can level the curve but can't make the pull rise. "Winch cam" puts the band on its own spiral spool on the winch shaft.</div>
+    <div id="bandList"></div>
+    <button id="addBand">+ Add band</button> <button id="addBridle">+ Add side-pull bridle</button> <button id="addNet">+ Add string/pulley network</button>
+  </details>
+  <details open><summary>Optimizer</summary><div id="optForm"></div>
+    <div class="ctl"><button class="pri" id="runOpt">Optimize</button><button id="tuneNet" title="Adjust only the value[min..max] numbers in network elements">Tune network</button><button id="stopOpt" disabled>Stop</button><span id="optStat" class="note"></span></div>
+    <div class="prog"><i id="optBar"></i></div>
+  </details>
+  <details open><summary>Measured materials (your own test data)</summary>
+    <div class="note">Hang weights on one piece of tubing or band, record its length at each force, and paste the pairs here. The sim uses your data directly (smoothly interpolated) instead of the textbook rubber model.</div>
+    <div id="measList"></div><button id="addMeas">+ New measured material</button>
+  </details>
+  <details><summary>Calibrate a material</summary>
+    <div class="note">Hang known weights on one band/tube piece and measure the length. Enter one <i>length_in, force_lbf</i> pair per line. Lengths are the stretched length of one piece. Rest length is the unstretched length (flat length for a band).</div>
+    <div class="row"><label>Material</label><select id="calMat"></select></div>
+    <div class="row"><label>Rest length</label><input type="number" id="calL0" value="3.5" step="0.1"><span class="u">in</span></div>
+    <textarea id="calData" rows="4">7, 1.6
+10, 2.5</textarea>
+    <div class="ctl"><button id="calFit">Fit stiffness</button><span id="calOut" class="note"></span></div>
+  </details>
+  <details><summary>Save / load setup</summary>
+    <textarea id="cfgText" rows="5" placeholder="Click Export, or paste a setup here and click Import"></textarea>
+    <div class="ctl"><button id="cfgExport">Export</button><button id="cfgImport">Import</button><button id="cfgReset">Reset defaults</button></div>
+  </details>
+  <details><summary>How the physics works</summary><div class="note" style="font-size:12px;color:var(--ink)">
+  <p><b>Cascade kinematics.</b> Each cascade string is anchored to stage k−1, goes over the top pulley of stage k and ties to the bottom of stage k+1. So every stage moves the same distance <i>x</i> relative to the one below it: stage k is at k·x, and the top stage is at N·x.</p>
+  <p><b>Virtual work.</b> With <i>x</i> as the coordinate, gravity acts as W = g·Σ k·m<sub>k</sub> (the top stage counts 3× on a 3-stage lift). An element whose length changes at rate dL/dx adds −T·dL/dx. The drive string on stage d carries (W − assist)/d.</p>
+  <p><b>Elastic model.</b> Mooney–Rivlin with Gent limiting-stretch stiffening: F = A·(c₁ + c₂/λ)(λ − λ⁻²)·J<sub>m</sub>/(J<sub>m</sub> − I₁ + 3). λ is stretched length over rest length. A band looped between two posts counts as 2 strands, and its area already includes that. Below λ = 1 the element is slack.</p>
+  <p><b>Why bands weaken.</b> Rubber tension always rises with stretch, and a band that helps lift has to get shorter as the lift goes up, so a band on a straight string always loses force. The only ways to flatten that are (1) a stretch change that is small compared with the rest length: long tubing routed over pulleys, one run per stage gap, or (2) a non-linear transmission like a spiral cam spool, whose lever arm grows as the tension drops.</p>
+  <p><b>Why no band network can get stronger as the lift rises.</b> In a cascade every attachment point only translates with x. Band and string lengths are distances between such points (convex), and stretch energy is convex and increasing in length. So the total energy, minimized over any free junctions, is convex in x, and the assist −dE/dx can only stay level or fall as the lift rises. That holds however you route bands, strings, fixed pulleys and side pulls. Flatness comes from making the fall slow (long elastic, low ratio). Only rotating parts (a cam, lever or variable-radius spool) can make it rise.</p>
+  <p><b>Side-pull bridle.</b> The junction is a free 2D point. At every height the engine solves the force balance of the main and side tensions with Newton's method, continuing from the previous height, and checks the stiffness matrix. A red junction ring means the equilibrium is unstable (snap-through). The pull on the stage is the main tension times the vertical part of the pulley→stage string. Because the side band re-stretches the main band as it shortens, the ratio changes non-linearly with height.</p>
+  <p><b>Dynamics.</b> Effective mass Σ k²·m<sub>k</sub> and a linear V5 motor torque–speed curve. Coulomb friction is applied at the drive string.</p>
+  </div></details>
+</aside>
+<main>
+  <div class="card">
+    <h3>Lift visualizer</h3>
+    <div class="ctl" style="flex-wrap:wrap;margin:0 0 6px">
+      <label style="font-weight:600"><input type="checkbox" id="edOn"> Edit rig</label>
+      <select id="edNet" style="max-width:150px"></select>
+      <span id="edTools" style="display:none;gap:4px;flex-wrap:wrap">
+        <button data-t="move">Move</button><button data-t="point">+ Point</button><button data-t="band">+ Band</button><button data-t="string">+ String</button><button data-t="delete">Delete</button>
+      </span>
+    </div>
+    <div class="note" id="edHelp" style="display:none"></div>
+    <canvas id="liftCv" style="height:560px;touch-action:none"></canvas>
+    <div id="edPanel" class="band" style="display:none"></div>
+    <div class="ctl"><button id="play">▶ Cycle</button><input type="range" id="hSlider" min="0" max="1000" value="0"><span id="hTxt" style="width:70px;text-align:right"></span></div>
+    <div class="readout" id="readout"></div>
+  </div>
+  <div class="charts">
+    <div class="card">
+      <div class="kpis" id="kpis"></div>
+      <h3>Force at the drive string vs. top-stage height</h3>
+      <canvas id="fCv" style="height:270px"></canvas>
+      <div class="note">Net = what the motor has to pull (positive = lifting, negative = the bands would push the lift up on their own). The shaded band shows friction: the top edge is raising, the bottom edge is lowering.</div>
+    </div>
+    <div class="card"><h3>Stretch (λ) of each element vs. height</h3><canvas id="sCv" style="height:200px"></canvas></div>
+    <div class="card"><h3>Material curves: tension per strand vs. stretch (thick = operating range)</h3><canvas id="mCv" style="height:200px"></canvas></div>
+    <div class="card"><h3>Full-power motion simulation</h3><canvas id="tCv" style="height:190px"></canvas><div class="note" id="simTxt"></div></div>
+    <div class="card"><h3>Build sheet</h3><pre class="sheet" id="sheet"></pre><div class="ctl"><button id="copySheet">Copy</button></div></div>
+  </div>
+</main>
+</div>
+<script>
+/* ===================== UNITS ===================== */
+const IN = 0.0254, LBF = 4.448222, LB = 0.45359237, G = 9.80665;
+
+/* ===================== MATERIALS =====================
+   A   : load-bearing cross-section of one "strand" (mm^2). A VEX band hooked between
+         two posts is a loop = 2 strands; the A below already counts both.
+   c1,c2 : Mooney-Rivlin constants (2*C10, 2*C01) in MPa, so A*c gives newtons.
+   Jm  : Gent limiting-extensibility parameter.
+   lmax: recommended max stretch (lambda) for durability.
+   These are typical natural rubber/latex values. Use Calibrate for your actual stock. */
+const MATS = {
+  b32 : {name:'VEX #32 rubber band',   kind:'band', L0:3.0, A:5.04, c1:0.35, c2:0.15, Jm:80, lmax:4.0, scale:1},
+  b64 : {name:'VEX #64 rubber band',   kind:'band', L0:3.5, A:10.1, c1:0.35, c2:0.15, Jm:80, lmax:4.0, scale:1},
+  b117: {name:'VEX #117B rubber band', kind:'band', L0:7.0, A:5.04, c1:0.35, c2:0.15, Jm:80, lmax:4.0, scale:1},
+  t116: {name:'Latex tube 1/16"ID×1/8"OD', kind:'tube', A:5.94, c1:0.42, c2:0.12, Jm:90, lmax:5.0, scale:1},
+  t18 : {name:'Latex tube 1/8"ID×1/4"OD',  kind:'tube', A:23.75,c1:0.42, c2:0.12, Jm:90, lmax:5.0, scale:1},
+  t316: {name:'Latex tube 3/16"ID×5/16"OD',kind:'tube', A:31.7, c1:0.42, c2:0.12, Jm:90, lmax:5.0, scale:1},
+};
+let MAT_KEYS = Object.keys(MATS);
+const BUILTIN_KEYS = MAT_KEYS.slice();
+/* ---- measured materials: force vs length data, monotone cubic (PCHIP) interpolation in stretch λ ---- */
+const LEN_UNITS = {cm:1/2.54, mm:1/25.4, in:1}, FORCE_UNITS = {N:1, lbf:LBF, kgf:9.80665};
+function pchip(xs, ys){
+  const n = xs.length, h = [], d = [], m = new Array(n).fill(0);
+  for(let i=0;i<n-1;i++){ h.push(xs[i+1] - xs[i]); d.push((ys[i+1] - ys[i])/h[i]); }
+  if(n === 2){ m[0] = m[1] = d[0]; }
+  else { for(let i=1;i<n-1;i++){ if(d[i-1]*d[i] <= 0) m[i] = 0; else { const w1 = 2*h[i] + h[i-1], w2 = h[i] + 2*h[i-1]; m[i] = (w1 + w2)/(w1/d[i-1] + w2/d[i]); } }
+    m[0] = d[0]; m[n-1] = d[n-2]; }
+  return {xs, ys, m, h, last:d[n-2]};
+}
+function pchipEval(P, x){
+  const {xs, ys, m, h} = P, n = xs.length;
+  if(x <= xs[0]) return ys[0];
+  if(x >= xs[n-1]) return ys[n-1] + P.last*(x - xs[n-1]);   // beyond the data: extend the last measured slope
+  let i = 0; while(x > xs[i+1]) i++;
+  const t = (x - xs[i])/h[i], t2 = t*t, t3 = t2*t;
+  return (2*t3 - 3*t2 + 1)*ys[i] + (t3 - 2*t2 + t)*h[i]*m[i] + (-2*t3 + 3*t2)*ys[i+1] + (t3 - t2)*h[i]*m[i+1];
+}
+/** parse one measured-material record -> {ok, err, lam[], F[] (N)} */
+function parseMeasured(cm){
+  const lu = LEN_UNITS[cm.lenUnit] || 1, fu = FORCE_UNITS[cm.forceUnit] || 1, rest = parseFloat(cm.rest)*lu;
+  const pts = String(cm.data || '').split('\n').map(l => l.split(/[ ,;\t]+/).filter(Boolean).map(parseFloat)).filter(a => a.length >= 2 && isFinite(a[0]) && isFinite(a[1]));
+  if(!(rest > 0)) return {ok:false, err:'needs a rest length'};
+  if(pts.length < 2) return {ok:false, err:'needs at least 2 length, force pairs'};
+  let D = pts.map(([L, F]) => [L*lu/rest, Math.max(0, F*fu)]).sort((a, b) => a[0] - b[0]).filter(a => a[0] >= 1 - 1e-9);
+  if(!D.length || D[0][0] > 1 + 1e-6) D.unshift([1, 0]); else D[0] = [1, 0];
+  for(let i=1;i<D.length;i++){ if(D[i][0] - D[i-1][0] < 1e-6){ D.splice(i, 1); i--; } }
+  for(let i=1;i<D.length;i++) if(D[i][1] < D[i-1][1]) return {ok:false, err:`force drops between ${(D[i-1][0]*rest/lu).toFixed(2)} and ${(D[i][0]*rest/lu).toFixed(2)} ${cm.lenUnit}; check the data`};
+  return {ok:true, lam:D.map(a => a[0]), F:D.map(a => a[1])};
+}
+function registerCustomMats(){
+  for(const k of Object.keys(MATS)) if(!BUILTIN_KEYS.includes(k)) delete MATS[k];
+  (cfg.customMats || []).forEach(cm => {
+    const r = parseMeasured(cm); cm._err = r.ok ? '' : r.err; if(!r.ok) return;
+    const lmaxData = r.lam[r.lam.length - 1];
+    MATS[cm.key] = {name:cm.name || 'Measured material', kind:'tube', measured:true, table:pchip(r.lam, r.F), A:1, c1:0, c2:0, Jm:80,
+      lmax: cm.lmax > 1 ? +cm.lmax : +lmaxData.toFixed(3), lmaxData, scale:(cfg.calib && cfg.calib[cm.key]) || 1};
+    if(cfg.opt && cfg.opt.mats && cfg.opt.mats[cm.key] === undefined) cfg.opt.mats[cm.key] = true;
+  });
+  MAT_KEYS = Object.keys(MATS);
+}
+const STRING_MAT = {name:'String (no stretch)', kind:'string', lmax:99, scale:1};
+const matOf = k => k === 'string' ? STRING_MAT : MATS[k];
+let BCACHE = new WeakMap();
+let VIEW = null, HIT = [];
+const ED = {on:false, bi:-1, tool:'move', sel:null, path:[], drag:null, mouse:null};
+const jmode = b => b.jmode || (b.tied ? 'tied' : 'ring');
+
+/* ===================== STRING / PULLEY NETWORK =====================
+   Text format, one item per line ('#' starts a comment):
+     point NAME BODY U V      BODY = base | s1..sN (fixed on that stage) | free (solved). U = inches sideways from that
+                              stage's left rail (negative = out), V = inches up from that stage's bottom.
+                              For a free point U,V are only the starting guess (measured from the base).
+     band MAT COUNT REST [+ MAT COUNT REST ...] STRING : P1 P2 P3 ...
+                              a stack of bands/tubes side by side (each its own count and rest length, any length),
+                              in series with STRING inches of string, along the path. Inner points act as pulleys.
+     string LENGTH : P1 P2 ...
+   Any number may be written as value[min..max] to let "Tune network" adjust it. */
+const NET_PRESETS = {
+  ref: `# Reference: plain band, anchor on base -> base top pulley -> stage 1 bottom
+point A base 0.5 2
+point P base 2 29
+point S s1 0.5 1
+band t18 3[1..10] 12[4..40] 0[0..30] : A P S`,
+  stack: `# Stacked bands: three #64s, two 1/8" tubes cut to 16", and one #117B, all on one string
+point A base 0.5 2
+point P base 2 29
+point S s1 0.5 1
+band b64 3 3.5 + t18 2 16[6..40] + b117 1 7 20[0..40] : A P S`,
+  pulley2: `# 1:2 movable pulley: band pulls a free pulley M; string from a base-top anchor K
+# goes down around M, up over the base top pulley P, down to stage 1. Band moves half as far.
+point A base 0.5 1
+point M free 1 14
+point K base 1 28.5
+point P base 2 29
+point S s1 0.5 1
+band t18 4[1..12] 10[4..40] 0[0..30] : A M
+string 44[30..90] : K M P S`,
+  ringTension: `# String tensioner: the main band runs anchor A -> free ring J -> top pulley P -> stage 1.
+# A string tied to stage 1 (T) runs down under a pulley at the base bottom (B), out to a chassis pulley (R)
+# and pulls the ring J, so it tightens the band harder as the lift rises.
+point A base 0.5 2
+point P base 2 29
+point S s1 0.5 1
+point J free -5 15
+point T s1 -0.5 20[2..29]
+point B base -0.5 0.5
+point R base -12[-20..-3] 15[0..30]
+band t18 3[1..10] 14[4..40] 4[0..40] : A J P S
+string 62[20..120] : T B R J`,
+  endTension: `# String tensioner on the band's anchor end: the band's lower end E floats, held by a string from
+# stage 2 that runs down under a base pulley B. As stage 2 rises it pulls E down, re-stretching the band.
+point E free -3 6
+point P base 2 29
+point S s1 0.5 1
+point T s2 -0.5 1
+point B base -3[-12..0] 0.5
+band t18 3[1..10] 14[4..40] 0[0..30] : E P S
+string 12[2..60] : T B E`,
+  empty: `# New rig: use the editor above the lift drawing to add points, bands and strings`
+};
+const NETCACHE = new WeakMap();
+const NUMRE = /^(-?\d*\.?\d+)(?:\[(-?\d*\.?\d+)\.\.(-?\d*\.?\d+)\])?$/;
+function parseNet(text, N){
+  const m = {ok:true, err:'', pts:{}, order:[], free:[], segs:[], header:''};
+  const lines = text.split('\n'); const hdr = [];
+  for(const l of lines){ if(/^\s*#/.test(l)) hdr.push(l); else if(l.trim()) break; }
+  m.header = hdr.join('\n');
+  const num = (t, isInt) => { const mm = NUMRE.exec(t); if(!mm) throw new Error(`"${t}" is not a number`);
+    let v = parseFloat(mm[1]); if(isInt) v = Math.round(v); return {v, r: mm[2] !== undefined ? [parseFloat(mm[2]), parseFloat(mm[3])] : null}; };
+  try{
+    lines.forEach((line, li) => {
+      const toks = line.split('#')[0].trim().split(/\s+/).filter(Boolean); if(!toks.length) return;
+      const kw = toks[0].toLowerCase(), where = ` (line ${li + 1})`;
+      if(kw === 'point'){
+        if(toks.length < 5) throw new Error('point needs: point NAME BODY U V' + where);
+        const name = toks[1], bt = toks[2].toLowerCase(); let body;
+        if(bt === 'base') body = 0; else if(bt === 'free') body = -1;
+        else if(/^s\d+$/.test(bt)){ body = +bt.slice(1); if(body < 1 || body > N) throw new Error(`no stage ${bt}` + where); }
+        else throw new Error(`body must be base, s1..s${N} or free` + where);
+        if(m.pts[name]) throw new Error(`point ${name} defined twice` + where);
+        const U = num(toks[3]), V = num(toks[4]);
+        m.pts[name] = {name, body, u:U.v, v:V.v, ur:U.r, vr:V.r}; m.order.push(name); if(body < 0) m.free.push(name);
+      } else if(kw === 'band' || kw === 'string'){
+        const ci = toks.indexOf(':'); if(ci < 0) throw new Error('missing " : " before the path' + where);
+        const path = toks.slice(ci + 1); if(path.length < 2) throw new Error('path needs at least 2 points' + where);
+        let seg;
+        if(kw === 'band'){
+          const groups = [[]]; for(const t of toks.slice(1, ci)){ if(t === '+') groups.push([]); else groups[groups.length - 1].push(t); }
+          let str = {v:0, r:null}; const items = [];
+          groups.forEach((g, gi) => {
+            if(gi === groups.length - 1 && g.length === 4){ str = num(g[3]); g = g.slice(0, 3); }
+            if(g.length !== 3) throw new Error('each band in a stack needs: MATERIAL COUNT REST (then the string length once at the end)' + where);
+            if(!MATS[g[0]]) throw new Error(`unknown material ${g[0]} (use ${MAT_KEYS.join(', ')})` + where);
+            const S = num(g[1], true), R = num(g[2]);
+            items.push({mat:g[0], strands:Math.max(1, S.v), sr:S.r, rest:Math.max(0.1, R.v), rr:R.r});
+          });
+          seg = {kind:'band', items, str:Math.max(0, str.v), strR:str.r, path};
+        } else {
+          if(ci !== 2) throw new Error('string needs: string LENGTH : path' + where);
+          const L = num(toks[1]); seg = {kind:'string', items:[], str:L.v, strR:L.r, path};
+        }
+        seg.mat = seg.kind === 'string' ? 'string' : seg.items[0].mat;   // primary material (for colors)
+        seg.line = li + 1; m.segs.push(seg);
+      } else throw new Error(`unknown keyword "${toks[0]}"` + where);
+    });
+    for(const sg of m.segs) for(const pn of sg.path) if(!m.pts[pn]) throw new Error(`line ${sg.line}: unknown point ${pn}`);
+  }catch(e){ m.ok = false; m.err = e.message; }
+  m.z0 = m.free.flatMap(n => [m.pts[n].u, m.pts[n].v]);
+  return m;
+}
+const fmtN = (v, r, isInt) => { const t = isInt ? String(Math.round(v)) : String(+(+v).toFixed(2)); return r ? `${t}[${r[0]}..${r[1]}]` : t; };
+function serializeNet(m){
+  const L = m.header ? [m.header] : [];
+  for(const nm of m.order){ const p = m.pts[nm]; const bt = p.body < 0 ? 'free' : p.body === 0 ? 'base' : 's' + p.body;
+    L.push(`point ${nm} ${bt} ${fmtN(p.u, p.ur)} ${fmtN(p.v, p.vr)}`); }
+  for(const sg of m.segs){
+    if(sg.kind === 'string') L.push(`string ${fmtN(sg.str, sg.strR)} : ${sg.path.join(' ')}`);
+    else L.push(`band ${sg.items.map(it => `${it.mat} ${fmtN(it.strands, it.sr, true)} ${fmtN(it.rest, it.rr)}`).join(' + ')} ${fmtN(sg.str, sg.strR)} : ${sg.path.join(' ')}`);
+  }
+  return L.join('\n');
+}
+function netModel(b){ let m = NETCACHE.get(b); if(m && m.text === b.net && m.N === cfg.N) return m; m = parseNet(b.net || '', cfg.N); m.text = b.net; m.N = cfg.N; NETCACHE.set(b, m); return m; }
+/** editable copy of a network: change it, then call netCommit(b, m) */
+function netEdit(b){ return parseNet(b.net || '', cfg.N); }
+function netCommit(b, m){ b.net = serializeNet(m); BCACHE = new WeakMap(); }
+/** tunable numbers (written value[min..max]) as get/set handles on an editable model */
+function netVars(m){
+  const v = [];
+  for(const nm of m.order){ const p = m.pts[nm]; if(p.ur) v.push({o:p, k:'u', min:p.ur[0], max:p.ur[1]}); if(p.vr) v.push({o:p, k:'v', min:p.vr[0], max:p.vr[1]}); }
+  for(const sg of m.segs){ if(sg.strR) v.push({o:sg, k:'str', min:sg.strR[0], max:sg.strR[1]});
+    for(const it of sg.items){ if(it.sr) v.push({o:it, k:'strands', min:it.sr[0], max:it.sr[1], int:true}); if(it.rr) v.push({o:it, k:'rest', min:it.rr[0], max:it.rr[1]}); } }
+  return v;
+}
+function solveLin(A, bv){   // Gaussian elimination with partial pivoting
+  const n = bv.length, M = A.map((r, i) => [...r, bv[i]]);
+  for(let c=0;c<n;c++){ let pr = c; for(let r=c+1;r<n;r++) if(Math.abs(M[r][c]) > Math.abs(M[pr][c])) pr = r;
+    if(Math.abs(M[pr][c]) < 1e-12) return null; [M[c], M[pr]] = [M[pr], M[c]];
+    for(let r=0;r<n;r++){ if(r === c) continue; const f = M[r][c]/M[c][c]; for(let k=c;k<=n;k++) M[r][k] -= f*M[c][k]; } }
+  return M.map((r, i) => r[n]/r[i]);
+}
+function isPD(A){ const n = A.length, L = A.map(() => new Array(n).fill(0));
+  for(let i=0;i<n;i++) for(let j=0;j<=i;j++){ let s2 = (A[i][j] + A[j][i])/2; for(let k=0;k<j;k++) s2 -= L[i][k]*L[j][k];
+    if(i === j){ if(s2 <= -1e-6) return false; L[i][i] = Math.sqrt(Math.max(s2, 1e-12)); } else L[i][j] = s2/L[j][j]; }
+  return true; }   // continuation cache for side-pull junction positions
+const RATIOS = [1/3, 0.5, 1, 2, 3];
+function ratioName(r){ return r < 1 ? `1:${Math.round(1/r)} (band on movable pulley, moves ${r<0.4?'⅓':'½'} as far)` : r === 1 ? '1:1 (direct)' : `${r}:1 (block & tackle)`; }
+const CARTS = {100:{w:100*2*Math.PI/60, t:2.1}, 200:{w:200*2*Math.PI/60, t:1.05}, 600:{w:600*2*Math.PI/60, t:0.35}};
+
+/* ===================== ENGINE ===================== */
+const Engine = {
+  /** tension (N) in one strand at stretch lam */
+  tension(mk, lam){
+    const m = MATS[mk]; if(!(lam > 1)) return 0;
+    if(m.table) return m.scale*pchipEval(m.table, lam);
+    const I = lam*lam + 2/lam - 3;
+    let g = m.Jm/(m.Jm - I); if(!(g > 0) || g > 40) g = 40;
+    return m.scale * m.A * (m.c1 + m.c2/lam) * (lam - 1/(lam*lam)) * g;
+  },
+  K_STR: 300*LBF,   // N per inch of stretch: braided string treated as nearly inextensible
+  /** tension in one segment: elastic (strands of material) in series with string of length str */
+  segT(mat, strands, rest, str, len){
+    if(mat === 'string'){ const d = len - str; return d > 0 ? this.K_STR*d : 0; }
+    const el = len - str; if(!(el > rest)) return 0; return strands*this.tension(mat, el/rest);
+  },
+  invTension(mk, T){ let lo = 1, hi = MATS[mk].table ? MATS[mk].lmax*3 : Math.sqrt(MATS[mk].Jm); if(this.tension(mk, hi) < T) return Infinity;
+    for(let i=0;i<50;i++){ const m = (lo + hi)/2; if(this.tension(mk, m) < T) lo = m; else hi = m; } return (lo + hi)/2; },
+  /* ---- side-pull bridle: 2D geometry relative to the lower stage of the gap.
+     u = inches sideways (negative = out away from the lift), v = inches up from that stage's bottom.
+     A: main anchor, P: top pulley, S: attach on the next stage (moves up by x), C: side-band anchor, J: free junction. */
+  bridleGeom(c, b, x){ const m = b.cb || 0; return {A:[0, b.ay], P:[0, c.stageH - 1], S:[1.5, 1.75 + x], C:[-b.cd, b.cy + m*(0.75 + x)], m}; },
+  bridleF(b, g, J){
+    const u = p => { const dx = p[0] - J[0], dy = p[1] - J[1], l = Math.hypot(dx, dy) || 1e-9; return [dx/l, dy/l, l]; };
+    const a = u(g.A), p = u(g.P), q = u(g.C), lPS = Math.hypot(g.P[0] - g.S[0], g.P[1] - g.S[1]);
+    let Ta, Tp, mainLen; const mode = jmode(b);
+    if(mode === 'point'){   // tensioner grabs a point on the main band: both sides of that point are elastic
+      const f = b.frac; mainLen = a[2];
+      Ta = this.segT(b.mat, b.strands, f*b.L0, 0, a[2]);
+      Tp = this.segT(b.mat, b.strands, (1 - f)*b.L0, b.str, p[2] + lPS);
+    } else if(mode === 'tied'){ mainLen = a[2]; Ta = this.segT(b.mat, b.strands, b.L0, b.str, a[2]); Tp = this.segT('string', 1, 1, b.str2, p[2] + lPS); }
+    else { mainLen = a[2] + p[2] + lPS; Ta = Tp = this.segT(b.mat, b.strands, b.L0, b.str, mainLen); }
+    const Tc = this.segT(b.smat, b.sstr, b.sL0, b.sstrL, q[2]);
+    return {F:[Ta*a[0] + Tp*p[0] + Tc*q[0], Ta*a[1] + Tp*p[1] + Tc*q[1]], Ta, Tp, Tc, mainLen, sideLen:q[2], lPS, pLen:p[2]};
+  },
+  /** damped Newton on the junction force balance (falls back to steepest descent when not locally stable) */
+  solveJ(b, g, J0){
+    let J = J0.slice(), r = this.bridleF(b, g, J), K = [0,0,0,0]; const h = 1e-4;
+    for(let it=0; it<60; it++){
+      const rx = this.bridleF(b, g, [J[0] + h, J[1]]), ry = this.bridleF(b, g, [J[0], J[1] + h]);
+      K = [-(rx.F[0] - r.F[0])/h, -(ry.F[0] - r.F[0])/h, -(rx.F[1] - r.F[1])/h, -(ry.F[1] - r.F[1])/h];
+      const n = Math.hypot(r.F[0], r.F[1]);
+      if(n < 1e-6*(1 + r.Ta + r.Tc)) break;
+      const det = K[0]*K[3] - K[1]*K[2]; let dx, dy;
+      if(K[0] > 0 && det > 0){ dx = (K[3]*r.F[0] - K[1]*r.F[1])/det; dy = (-K[2]*r.F[0] + K[0]*r.F[1])/det; }
+      else { const sc = 1/(Math.abs(K[0]) + Math.abs(K[3]) + 1e-3); dx = r.F[0]*sc; dy = r.F[1]*sc; }
+      const sl = Math.hypot(dx, dy); if(sl > 2){ dx *= 2/sl; dy *= 2/sl; }
+      let t = 1, nr = r;
+      for(let k=0;k<30;k++){ nr = this.bridleF(b, g, [J[0] + t*dx, J[1] + t*dy]); if(Math.hypot(nr.F[0], nr.F[1]) < n) break; t *= 0.5; }
+      J = [J[0] + t*dx, J[1] + t*dy]; r = nr;
+    }
+    const det = K[0]*K[3] - K[1]*K[2];
+    return {J, r, stable: K[0] >= -1e-6 && K[3] >= -1e-6 && det >= -1e-6};
+  },
+  bridle(c, b, x){
+    let st = BCACHE.get(b);
+    if(!st){ const g0 = this.bridleGeom(c, b, 0); st = {x:0, J:this.solveJ(b, g0, b.J0 || [-b.cd*0.4, (b.ay + g0.P[1])/2]).J}; }
+    let J = st.J; const n = Math.ceil(Math.abs(x - st.x)/1.5);
+    for(let i=1;i<n;i++) J = this.solveJ(b, this.bridleGeom(c, b, st.x + (x - st.x)*i/n), J).J;
+    const g = this.bridleGeom(c, b, x), sv = this.solveJ(b, g, J); BCACHE.set(b, {x, J:sv.J});
+    const r = sv.r, ratio = (g.P[1] - g.S[1])/r.lPS, mode = jmode(b);
+    // envelope theorem: generalized force = -dE/dx with the junction held where it is
+    const Qside = g.m ? -r.Tc*g.m*(g.C[1] - sv.J[1])/r.sideLen : 0;
+    let lam, lamB = NaN;
+    if(mode === 'point'){ lam = r.mainLen/(b.frac*b.L0); lamB = (r.pLen + r.lPS - b.str)/((1 - b.frac)*b.L0); }
+    else lam = b.mat === 'string' ? NaN : (r.mainLen - b.str)/b.L0;
+    return {L0:b.L0, Lb:r.mainLen - (mode === 'point' ? 0 : b.str), lam, lamB,
+      lam2:(r.sideLen - b.sstrL)/b.sL0, T:r.Tp, Ta:r.Ta, Tc:r.Tc, Q:r.Tp*ratio + Qside, Qmain:r.Tp*ratio, Qside, ratio, J:sv.J, g, stable:sv.stable};
+  },
+  rest(b){ const m = MATS[b.mat]; return m.kind === 'band' && !b.custom ? b.chain*m.L0 : b.L0; },   // in
+  /** generalized gravity load at coordinate x (stage-1 travel), N */
+  weight(c){ let W = 0; for(let k=1;k<=c.N;k++) W += k*c.mass[k-1]; W += c.N*c.payload; return W*LB*G; },
+  /** effective inertia for x, kg */
+  inertia(c){ let M = 0; for(let k=1;k<=c.N;k++) M += k*k*c.mass[k-1]; M += c.N*c.N*c.payload; return M*LB; },
+  /** state of one element at x (in). Returns length (in), lambda, tension (N), generalized force Q (N on x) */
+  /** absolute position and vertical speed (per unit x) of a named point */
+  netPos(m, name, x, z){ const p = m.pts[name];
+    if(p.body < 0){ const i = m.free.indexOf(name); return [z[2*i], z[2*i + 1], 0]; }
+    const k = p.body; return [k*(cfg.rail || 2.5) + p.u, k*(0.75 + x) + p.v, k]; },
+  netEval(c, m, x, z){
+    const F = new Array(z.length).fill(0), segs = []; let Q = 0, Tsum = 0;
+    for(const sg of m.segs){
+      const P = sg.path.map(n => this.netPos(m, n, x, z));
+      let L = 0; const e = [];
+      for(let i=0;i<P.length-1;i++){ const dx = P[i+1][0] - P[i][0], dy = P[i+1][1] - P[i][1], d = Math.hypot(dx, dy) || 1e-9; L += d; e.push([dx/d, dy/d]); }
+      let T = 0;
+      if(sg.kind === 'string') T = this.segT('string', 1, 1, sg.str, L);
+      else for(const it of sg.items) T += this.segT(it.mat, it.strands, it.rest, sg.str, L);
+      Tsum += T;
+      let dLdx = 0;
+      for(let i=0;i<e.length;i++){
+        dLdx += e[i][1]*(P[i+1][2] - P[i][2]);
+        const a = m.free.indexOf(sg.path[i]), bb = m.free.indexOf(sg.path[i+1]);
+        if(a >= 0){ F[2*a] += T*e[i][0]; F[2*a+1] += T*e[i][1]; }
+        if(bb >= 0){ F[2*bb] -= T*e[i][0]; F[2*bb+1] -= T*e[i][1]; }
+      }
+      Q -= T*dLdx;
+      const lams = sg.items.map(it => (L - sg.str)/it.rest);
+      segs.push({L, T, lams, lam: lams.length ? Math.max(...lams) : NaN});
+    }
+    return {F, Q, segs, Tsum};
+  },
+  netSolve(c, m, x, z0){
+    let z = z0.slice(), r = this.netEval(c, m, x, z), n = z.length, K = null; const h = 1e-4;
+    if(!n) return {z, r, stable:true};
+    const nrm = v => Math.hypot(...v);
+    // Levenberg–Marquardt: solve (K + mu I) d = F, raising mu until the step is downhill
+    let mu = 1e-6;
+    for(let it=0; it<40; it++){
+      K = []; for(let j=0;j<n;j++){ const zz = z.slice(); zz[j] += h; const rr = this.netEval(c, m, x, zz); K.push(rr.F.map((f, i) => -(f - r.F[i])/h)); }
+      K = K[0].map((_, i) => K.map(row => row[i]));   // K[i][j] = -dF_i/dz_j
+      const fn = nrm(r.F); if(fn < 1e-6*(1 + r.Tsum)) break;
+      const kmax = Math.max(1e-3, ...K.map((row, i) => Math.abs(row[i])));
+      let ok = false;
+      for(let tries=0; tries<14 && !ok; tries++){
+        const A = K.map((row, i) => row.map((v, j) => v + (i === j ? mu*kmax : 0)));
+        let d = isPD(A) ? solveLin(A, r.F) : null;
+        if(d){ let mx = 0; for(let i=0;i<n;i+=2) mx = Math.max(mx, Math.hypot(d[i], d[i+1])); if(mx > 3) d = d.map(v => v*3/mx);
+          const nz = z.map((v, i) => v + d[i]), nr = this.netEval(c, m, x, nz);
+          if(nrm(nr.F) < fn){ z = nz; r = nr; ok = true; mu = Math.max(1e-7, mu/4); } }
+        if(!ok) mu = mu < 1e-4 ? 1e-4 : mu*8;
+      }
+      if(!ok) break;
+    }
+    return {z, r, stable: !K || isPD(K)};
+  },
+  net(c, b, x){
+    const m = netModel(b);
+    if(!m.ok) return {Q:0, lam:NaN, T:0, stable:true, err:m.err, segs:[], over:-1, m};
+    let st = BCACHE.get(b), z;
+    if(!st || st.z.length !== m.z0.length){ z = this.netSolve(c, m, 0, m.z0).z; st = {x:0, z}; }
+    z = st.z; const n = Math.ceil(Math.abs(x - st.x)/1.5);
+    for(let i=1;i<n;i++) z = this.netSolve(c, m, st.x + (x - st.x)*i/n, z).z;
+    const sv = this.netSolve(c, m, x, z); BCACHE.set(b, {x, z:sv.z});
+    let over = -1e9, lam = NaN, T = 0;
+    sv.r.segs.forEach((sr, i) => { const sg = m.segs[i]; T = Math.max(T, sr.T);
+      sg.items.forEach((it, j) => { over = Math.max(over, sr.lams[j] - MATS[it.mat].lmax); lam = isFinite(lam) ? Math.max(lam, sr.lams[j]) : sr.lams[j]; }); });
+    return {Q:sv.r.Q, lam, T, segs:sv.r.segs, z:sv.z, stable:sv.stable, over, m};
+  },
+  band(c, b, x){
+    if(b.route === 'net') return this.net(c, b, x);
+    if(b.route === 'bridle') return this.bridle(c, b, x);
+    const L0 = this.rest(b);
+    let pay, ratio;                       // pay = band shortening (in), ratio = -dL/dx
+    if(b.route === 'cam'){
+      const cg = b.cg || 1, rD = c.spoolD/2, th = c.drive*x/rD/cg, thM = c.drive*c.T/rD/cg;
+      const r = b.r0 + (b.r1 - b.r0)*th/thM;
+      pay = b.r0*th + (b.r1 - b.r0)*th*th/(2*thM);
+      ratio = r*c.drive/(rD*cg);
+    } else { pay = b.reeve*x; ratio = b.reeve; }
+    const Lb = b.lam0*L0 - pay, lam = Lb/L0;
+    let T = b.strands*this.tension(b.mat, lam); const lams = [lam];
+    for(const it of (b.stack || [])){ const li = Lb/it.L0; lams.push(li); T += it.strands*this.tension(it.mat, li); }   // stacked bands share the stretched length
+    return {L0, Lb, lam, lams, T, Q: T*ratio, ratio};
+  },
+  at(c, x){
+    const W = this.weight(c); let A = 0; const bs = [];
+    for(const b of c.bands){ if(!b.on){bs.push(null);continue;} const s = this.band(c,b,x); A += s.Q; bs.push(s); }
+    return {W, A, net:(W - A)/c.drive, bands:bs};
+  },
+  curve(c, n=81){
+    const out = [];
+    for(let i=0;i<n;i++){ const x = c.T*i/(n-1); out.push({x, h:c.N*x, ...this.at(c,x)}); }
+    return out;
+  },
+  /** full power raise then lower. Returns traces and times. */
+  simulate(c){
+    const M = this.inertia(c), cart = CARTS[c.cart], r = c.spoolD/2*IN, Tm = c.T*IN;
+    const fr = c.fric*LBF*c.drive, dt = 0.0005, eff = 0.9;
+    const NT = 160, tab = []; for(let i=0;i<=NT;i++) tab.push(this.at(c, c.T*i/NT).A);
+    const W = this.weight(c), Aat = xin => { const f = Math.max(0, Math.min(NT, xin/c.T*NT)), i = Math.min(NT - 1, Math.floor(f)); return tab[i] + (tab[i+1] - tab[i])*(f - i); };
+    const run = (x0, u) => {
+      let x = x0, v = 0, t = 0; const tr = [];
+      while(t < 6){
+        const st = {W, A:Aat(x/IN)};
+        const sdot = c.drive*v, wm = sdot/r*c.gear;
+        let tq = cart.t*(u - wm/cart.w); tq = Math.max(-cart.t, Math.min(cart.t, tq));
+        const Fs = c.motors*c.gear*tq*eff/r;
+        let Q = c.drive*Fs - st.W + st.A;
+        if(Math.abs(v) < 1e-4){ if(Math.abs(Q) <= fr){ Q = 0; v = 0; } else Q -= fr*Math.sign(Q); }
+        else Q -= fr*Math.sign(v);
+        v += Q/M*dt; x += v*dt; t += dt;
+        if(x <= 0){ x = 0; if(v < 0) v = 0; }
+        if(x >= Tm){ x = Tm; if(v > 0) v = 0; }
+        if(tr.length === 0 || t - tr[tr.length-1].t > 0.01) tr.push({t, h:c.N*x/IN});
+        if(u > 0 && x >= Tm*0.999) return {tr, time:t, done:true};
+        if(u < 0 && x <= Tm*0.001) return {tr, time:t, done:true};
+        if(t > 0.4 && Math.abs(v) < 1e-5 && Q === 0) return {tr, time:t, done:false};
+      }
+      return {tr, time:t, done:false};
+    };
+    return {up: run(0, 1), down: run(Tm, -1)};
+  }
+};
+
+/* ===================== STATE ===================== */
+const DEFAULT = () => ({
+  N:3, stageH:30, T:24, stageW:4, rail:2.5,
+  customMats:[{key:'m_latex', name:'Measured latex tubing', lenUnit:'cm', forceUnit:'N', rest:7.6, lmax:0,
+    data:'7.6, 0\n10, 3.5\n15, 5.05\n20, 5.15\n25, 7.5\n30, 8.2'}], mass:[1.2,1.0,0.8], payload:2.0, fric:0.6,
+  space:[56,56,56], camSpace:40,
+  drive:1, spoolD:1.0, motors:2, cart:200, gear:1,
+  bands:[
+    {route:'gap', gap:0, mat:'b117', strands:4, chain:1, L0:8, lam0:3.6, reeve:1, r0:0.5, r1:0.5, on:true},
+    {route:'gap', gap:1, mat:'b64',  strands:3, chain:2, L0:8, lam0:3.5, reeve:1, r0:0.5, r1:0.5, on:true},
+  ],
+  opt:{gaps:[true,true,true], cam:false, slots:1, mats:{b32:true,b64:true,b117:true,t116:true,t18:true,t316:true},
+       method:'smart', maxStrands:10, maxChain:4, ratios:{'0.333':true,'0.5':true,'1':true,'2':false,'3':false}, straight:true, bridle:false, reach:20, jmodes:{ring:true,tied:true,point:true}, moveAnchor:true, target:0, objective:'balanced', partCost:0.03, iters:60000}
+});
+let cfg = load() || DEFAULT();
+function load(){ try{ const s = localStorage.getItem('cascadeBandCfg'); if(s){ const o = JSON.parse(s); return fixCfg(o);} }catch(e){} return null; }
+function save(){ try{ localStorage.setItem('cascadeBandCfg', JSON.stringify(cfg)); }catch(e){} }
+function fixCfg(o){
+  const d = DEFAULT(); o = Object.assign(d, o); o.opt = Object.assign(DEFAULT().opt, o.opt||{}); if(!o.opt.ratios) o.opt.ratios = DEFAULT().opt.ratios; if(!o.opt.jmodes) o.opt.jmodes = DEFAULT().opt.jmodes; if(o.opt.moveAnchor === undefined) o.opt.moveAnchor = true; if(!o.opt.method) o.opt.method = 'smart';
+  resizeArrays(o); return o;
+}
+function resizeArrays(c){
+  while(c.mass.length < c.N) c.mass.push(0.8); c.mass.length = c.N;
+  while(c.space.length < c.N) c.space.push(56); c.space.length = c.N;
+  while(c.opt.gaps.length < c.N) c.opt.gaps.push(true); c.opt.gaps.length = c.N;
+  c.bands = c.bands.filter(b => b.route === 'cam' || b.gap < c.N);
+  if(c.drive > c.N) c.drive = c.N;
+}
+let curX = 0;  // current stage-1 travel (in)
+
+/* ===================== UI HELPERS ===================== */
+const $ = id => document.getElementById(id);
+function css(v){ return getComputedStyle(document.documentElement).getPropertyValue(v).trim(); }
+function numRow(label, get, set, unit, step=0.1, min=0, max=1e9){
+  const r = document.createElement('div'); r.className = 'row';
+  r.innerHTML = `<label>${label}</label><input type="number" step="${step}" min="${min}" max="${max}"><span class="u">${unit||''}</span>`;
+  const i = r.querySelector('input'); i.value = get();
+  i.addEventListener('input', () => { const v = parseFloat(i.value); if(isFinite(v)){ set(Math.min(max, Math.max(min, v))); changed(); } });
+  return r;
+}
+function selRow(label, opts, get, set){
+  const r = document.createElement('div'); r.className = 'row';
+  r.innerHTML = `<label>${label}</label><select></select>`;
+  const s = r.querySelector('select');
+  for(const [v,t] of opts){ const o = document.createElement('option'); o.value = v; o.textContent = t; s.appendChild(o); }
+  s.value = String(get()); s.addEventListener('change', () => { set(s.value); changed(true); });
+  return r;
+}
+const STAGE_COL = ['#868e96','#1971c2','#2f9e44','#e8590c','#9c36b5'];
+const BAND_COL = ['#d6336c','#f59f00','#0c8599','#7048e8','#e03131','#5c940d','#1098ad','#ae3ec9'];
+function gapName(g){ return g === 0 ? 'Base → Stage 1' : `Stage ${g} → Stage ${g+1}`; }
+
+function buildForms(){
+  setTimeout(edSync, 0);
+  const lf = $('liftForm'); lf.innerHTML = '';
+  lf.appendChild(selRow('Moving stages', [[1,'1'],[2,'2'],[3,'3'],[4,'4']], () => cfg.N, v => { cfg.N = +v; resizeArrays(cfg); buildForms(); }));
+  lf.appendChild(numRow('Stage length', () => cfg.stageH, v => cfg.stageH = v, 'in', 0.5, 6, 80));
+  lf.appendChild(numRow('Travel per stage', () => cfg.T, v => cfg.T = v, 'in', 0.5, 1, 78));
+  lf.appendChild(numRow('Stage width (drawing)', () => cfg.stageW, v => cfg.stageW = v, 'in', 0.25, 0.5, 20));
+  lf.appendChild(numRow('Sideways offset between stages', () => cfg.rail, v => cfg.rail = v, 'in', 0.25, 0, 20));
+  for(let k=1;k<=cfg.N;k++) lf.appendChild(numRow(`Stage ${k} mass`, () => cfg.mass[k-1], v => cfg.mass[k-1] = v, 'lb', 0.05, 0, 30));
+  lf.appendChild(numRow(`Payload on stage ${cfg.N}`, () => cfg.payload, v => cfg.payload = v, 'lb', 0.1, 0, 30));
+  lf.appendChild(numRow('Friction (at drive string)', () => cfg.fric, v => cfg.fric = v, 'lbf', 0.1, 0, 50));
+  const n1 = document.createElement('div'); n1.className = 'note'; n1.textContent = 'Usable band run per gap: stage length × number of pulley passes, or a longer run along the chassis for the base gap.'; lf.appendChild(n1);
+  for(let g=0; g<cfg.N; g++) lf.appendChild(numRow(`Band run, ${gapName(g)}`, () => cfg.space[g], v => cfg.space[g] = v, 'in', 1, 2, 400));
+  lf.appendChild(numRow('Band run, winch cam', () => cfg.camSpace, v => cfg.camSpace = v, 'in', 1, 2, 400));
+
+  const df = $('driveForm'); df.innerHTML = '';
+  const dopts = []; for(let k=1;k<=cfg.N;k++) dopts.push([k, `Stage ${k}`+(k===1?' (cascade)':'')]);
+  df.appendChild(selRow('Winch string pulls', dopts, () => cfg.drive, v => cfg.drive = +v));
+  df.appendChild(numRow('Spool diameter', () => cfg.spoolD, v => cfg.spoolD = v, 'in', 0.05, 0.1, 6));
+  df.appendChild(numRow('Motors', () => cfg.motors, v => cfg.motors = Math.round(v), '', 1, 1, 8));
+  df.appendChild(selRow('Cartridge', [[100,'100 rpm (red)'],[200,'200 rpm (green)'],[600,'600 rpm (blue)']], () => cfg.cart, v => cfg.cart = +v));
+  df.appendChild(numRow('Gear ratio (motor:spool)', () => cfg.gear, v => cfg.gear = v, ':1', 0.1, 0.1, 30));
+
+  buildBands(); buildOpt(); buildMeasured();
+  $('calMat').innerHTML = MAT_KEYS.map(k => `<option value="${k}">${MATS[k].name}</option>`).join('');
+  changed();
+}
+
+function buildBands(){
+  const L = $('bandList'); L.innerHTML = '';
+  cfg.bands.forEach((b, i) => {
+    const d = document.createElement('div'); d.className = 'band';
+    const m = matOf(b.mat);
+    d.innerHTML = `<div class="hd"><span class="sw" style="background:${BAND_COL[i%BAND_COL.length]}"></span>
+      <input type="checkbox" ${b.on?'checked':''}> E${i+1}<button title="remove">×</button></div>`;
+    d.querySelector('input').addEventListener('change', e => { b.on = e.target.checked; changed(); });
+    d.querySelector('button').addEventListener('click', () => { cfg.bands.splice(i,1); buildBands(); changed(); });
+    const ropts = []; for(let g=0; g<cfg.N; g++) ropts.push(['g'+g, gapName(g)]);
+    for(let g=0; g<cfg.N; g++) ropts.push(['b'+g, 'Side-pull bridle, ' + gapName(g)]); ropts.push(['cam','Winch cam spool']); ropts.push(['net','String / pulley network']);
+    d.appendChild(selRow('Route', ropts, () => b.route === 'cam' || b.route === 'net' ? b.route : (b.route === 'bridle' ? 'b' : 'g') + b.gap, v => {
+      if(v === 'net'){ b.route = 'net'; if(!b.net) b.net = NET_PRESETS.ringTension; b.mat = 'string'; buildBands(); return; }
+      if(v === 'cam') b.route = 'cam'; else { b.route = v[0] === 'b' ? 'bridle' : 'gap'; b.gap = +v.slice(1); }
+      if(b.route === 'bridle') ensureBridle(b); else if(b.mat === 'string') b.mat = 't18';
+      buildBands(); }));
+    if(b.route === 'net'){ netRows(d, b); L.appendChild(d); return; }
+    if(b.route === 'bridle'){ bridleRows(d, b); L.appendChild(d); return; }
+    d.appendChild(selRow('Material', MAT_KEYS.map(k => [k, MATS[k].name]), () => b.mat, v => { b.mat = v; buildBands(); }));
+    d.appendChild(numRow(m.kind === 'band' ? 'Bands in parallel' : 'Strands in parallel', () => b.strands, v => b.strands = Math.round(v), '', 1, 1, 40));
+    if(m.kind === 'band'){
+      d.appendChild(selRow('Length', [['0','Chain of whole bands'],['1','Any length (custom)']], () => b.custom ? '1' : '0', v => { b.custom = v === '1'; if(b.custom && !(b.L0 > 0)) b.L0 = b.chain*m.L0; if(b.custom) b.L0 = b.L0 || m.L0; buildBands(); }));
+      if(b.custom) d.appendChild(numRow('Rest length', () => b.L0, v => b.L0 = v, 'in', 0.25, 0.5, 300));
+      else d.appendChild(numRow('Chained in series', () => b.chain, v => b.chain = Math.round(v), '', 1, 1, 12));
+    } else d.appendChild(numRow('Rest (cut) length', () => b.L0, v => b.L0 = v, 'in', 0.25, 0.5, 300));
+    d.appendChild(numRow('Preload stretch λ (lift fully down)', () => b.lam0, v => b.lam0 = v, '×', 0.05, 0.5, 8));
+    if(b.route === 'cam'){
+      d.appendChild(numRow('Cam radius at bottom', () => b.r0, v => b.r0 = v, 'in', 0.05, 0.1, 4));
+      d.appendChild(numRow('Cam radius at top', () => b.r1, v => b.r1 = v, 'in', 0.05, 0.1, 4));
+      d.appendChild(numRow('Cam reduction (winch turns per cam turn)', () => b.cg || 1, v => b.cg = v, ':1', 0.1, 1, 12));
+    } else d.appendChild(selRow('String ratio (band travel : stage travel)', RATIOS.map(r => [r, ratioName(r)]), () => String(b.reeve), v => b.reeve = +v));
+    (b.stack || []).forEach((it, j) => {
+      const box = document.createElement('div'); box.style.cssText = 'border-left:3px solid var(--line);padding-left:6px;margin:4px 0';
+      box.appendChild(selRow(`Stacked band ${j+2}`, MAT_KEYS.map(k => [k, MATS[k].name]), () => it.mat, v => { it.mat = v; if(MATS[v].kind === 'band') it.L0 = MATS[v].L0; buildBands(); }));
+      box.appendChild(numRow('Count side by side', () => it.strands, v => it.strands = Math.round(v), '', 1, 1, 40));
+      box.appendChild(numRow('Rest length (any length)', () => it.L0, v => it.L0 = v, 'in', 0.25, 0.5, 300));
+      const del = document.createElement('button'); del.textContent = 'Remove'; del.onclick = () => { b.stack.splice(j, 1); buildBands(); changed(); }; box.appendChild(del);
+      d.appendChild(box);
+    });
+    if(b.route !== 'bridle'){ const add = document.createElement('button'); add.textContent = '+ Stack another band on this string';
+      add.onclick = () => { b.stack = b.stack || []; b.stack.push({mat:b.mat, strands:1, L0:+Engine.rest(b).toFixed(2)}); buildBands(); changed(); }; d.appendChild(add);
+      const n2 = document.createElement('div'); n2.className = 'note'; n2.textContent = 'Stacked bands hang side by side on the same string, so they all stretch to the same length. Preload λ above is for the first band.'; if(b.stack && b.stack.length) d.appendChild(n2); }
+    L.appendChild(d);
+  });
+}
+function ensureBridle(b){
+  const H = cfg.stageH;
+  if(b.ay === undefined) b.ay = 1; if(b.cd === undefined) b.cd = 18; if(b.cy === undefined) b.cy = H*0.5;
+  if(!b.smat) b.smat = 't18'; if(!b.sstr) b.sstr = 1; if(b.sL0 === undefined) b.sL0 = 8; if(b.sstrL === undefined) b.sstrL = 4;
+  if(b.tied === undefined) b.tied = false; if(b.str2 === undefined) b.str2 = H*1.6;
+  if(!MATS[b.mat] && b.mat !== 'string') b.mat = 't18';
+  if(!b.L0) b.L0 = 10;
+  if(b.str === undefined){ const L = Math.hypot(8, H/2 - b.ay) + Math.hypot(8, H/2 - 1) + Math.hypot(1.5, H - 2.75); b.str = Math.max(0, L - 2.5*b.L0); }
+}
+function bridleRows(d, b){
+  const n = document.createElement('div'); n.className = 'note';
+  n.textContent = 'Main: anchor low on the stage → junction → over the top pulley → down to the next stage. Side band pulls the junction out sideways. Distances are measured from the stage rail.';
+  d.appendChild(n);
+  d.appendChild(selRow('Main element', [['string','String (no stretch)'], ...MAT_KEYS.map(k => [k, MATS[k].name])], () => b.mat, v => { b.mat = v; buildBands(); }));
+  if(b.mat !== 'string'){
+    d.appendChild(numRow('Main strands in parallel', () => b.strands, v => b.strands = Math.round(v), '', 1, 1, 40));
+    d.appendChild(numRow('Main elastic rest length', () => b.L0, v => b.L0 = v, 'in', 0.25, 0.5, 300));
+  }
+  d.appendChild(numRow('Main string in series (sets preload)', () => b.str, v => b.str = v, 'in', 0.25, 0, 400));
+  d.appendChild(selRow('Junction', [['ring','Sliding ring (main passes through)'],['tied','Tied: main ends there, string continues'],['point','Point on the band (elastic on both sides)']],
+    () => jmode(b), v => { b.jmode = v; b.tied = v === 'tied'; if(v === 'point' && !b.frac) b.frac = 0.5; buildBands(); }));
+  if(jmode(b) === 'tied') d.appendChild(numRow('String junction→pulley→stage', () => b.str2, v => b.str2 = v, 'in', 0.25, 1, 400));
+  if(jmode(b) === 'point') d.appendChild(numRow('Grab point along band (0 = anchor end, 1 = stage end)', () => b.frac, v => b.frac = v, '', 0.05, 0.05, 0.95));
+  d.appendChild(numRow('Main anchor height', () => b.ay, v => b.ay = v, 'in', 0.25, 0, 200));
+  d.appendChild(selRow('Side band material', MAT_KEYS.map(k => [k, MATS[k].name]), () => b.smat, v => { b.smat = v; buildBands(); }));
+  d.appendChild(numRow('Side strands in parallel', () => b.sstr, v => b.sstr = Math.round(v), '', 1, 1, 40));
+  d.appendChild(numRow('Side elastic rest length', () => b.sL0, v => b.sL0 = v, 'in', 0.25, 0.5, 300));
+  d.appendChild(numRow('Side string in series', () => b.sstrL, v => b.sstrL = v, 'in', 0.25, 0, 300));
+  const bopts = []; for(let k=b.gap; k<=cfg.N; k++) bopts.push([k - b.gap, (k === 0 ? 'Base' : 'Stage ' + k) + (k === b.gap ? ' (same as main anchor)' : k === b.gap + 1 ? ' (the stage being lifted)' : ' (moves ' + (k - b.gap) + '× as fast)')]);
+  d.appendChild(selRow('Tensioner band anchored on', bopts, () => b.cb || 0, v => b.cb = +v));
+  d.appendChild(numRow('Side anchor distance out', () => b.cd, v => b.cd = v, 'in', 0.25, 0, 200));
+  d.appendChild(numRow('Side anchor height (on its stage, lift down)', () => b.cy, v => b.cy = v, 'in', 0.25, -20, 200));
+}
+$('addBridle').onclick = () => { const b = {route:'bridle', gap:0, mat:'t18', strands:1, chain:1, L0:10, lam0:1, reeve:1, r0:0.5, r1:0.5, on:true}; ensureBridle(b); cfg.bands.push(b); buildBands(); changed(); };
+function netRows(d, b){
+  const m = netModel(b);
+  const n = document.createElement('div'); n.className = 'note';
+  n.innerHTML = `Easiest: tick <b>Edit rig</b> above the lift drawing and drag things around. Text form: <b>point</b> NAME base|s1..s${cfg.N}|free U V · <b>band</b> MAT COUNT REST [+ MAT COUNT REST …] STRING : path · <b>string</b> LENGTH : path. U = inches sideways from that stage's rail (− = out), V = inches up from its bottom. Inner path points are pulleys. Write <code>12[4..40]</code> to let Tune adjust a number. Materials: ${MAT_KEYS.join(', ')}.`;
+  d.appendChild(n);
+  d.appendChild(selRow('Load example', [['', '— choose —'], ['ref','Plain band (reference)'], ['stack','Stacked bands of mixed types'], ['pulley2','1:2 movable pulley'], ['ringTension','String tensioner pulls a ring on the band'], ['endTension','String tensioner pulls the band end'], ['empty','Empty (build it in the editor)']],
+    () => '', v => { if(v && NET_PRESETS[v]){ b.net = NET_PRESETS[v]; buildBands(); } }));
+  const ta = document.createElement('textarea'); ta.rows = Math.min(16, (b.net || '').split('\n').length + 1); ta.value = b.net || ''; ta.spellcheck = false;
+  const msg = document.createElement('div'); msg.className = 'note';
+  const show = () => { const mm = netModel(b); msg.style.color = mm.ok ? '' : '#e03131';
+    msg.textContent = mm.ok ? `OK: ${mm.order.length} points (${mm.free.length} free), ${mm.segs.length} lines, ${netVars(mm).length} tunable numbers.` : 'Error: ' + mm.err; };
+  ta.addEventListener('input', () => { b.net = ta.value; show(); changed(); edPanel(); });
+  d.appendChild(ta); d.appendChild(msg); show();
+}
+$('addNet').onclick = () => { setTimeout(edSync, 0); cfg.bands.push({route:'net', gap:0, mat:'string', strands:1, chain:1, L0:1, lam0:1, reeve:1, r0:0.5, r1:0.5, on:true, net:NET_PRESETS.ringTension}); buildBands(); changed(); };
+$('addBand').onclick = () => { cfg.bands.push({route:'gap', gap:0, mat:'t18', strands:1, chain:1, L0:14, lam0:3, reeve:1, r0:0.5, r1:0.8, on:true}); buildBands(); changed(); };
+
+function buildOpt(){
+  const f = $('optForm'); f.innerHTML = ''; const o = cfg.opt;
+  const n = document.createElement('div'); n.className = 'note';
+  n.textContent = 'Searches over material, count, cut length, installed stretch and reeving for each slot, minimizing the error between the net drive force and your target over the whole travel. The result replaces the element list.';
+  f.appendChild(n);
+  const g = document.createElement('div'); g.className = 'chk';
+  for(let i=0;i<cfg.N;i++){ const l = document.createElement('label'); l.innerHTML = `<input type="checkbox" ${o.gaps[i]?'checked':''}> ${gapName(i)}`; l.querySelector('input').onchange = e => { o.gaps[i] = e.target.checked; save(); }; g.appendChild(l); }
+  const mk2 = (key, txt) => { const l = document.createElement('label'); l.innerHTML = `<input type="checkbox" ${o[key]?'checked':''}> ${txt}`; l.querySelector('input').onchange = e => { o[key] = e.target.checked; save(); }; return l; };
+  const g2 = document.createElement('div'); g2.className = 'chk';
+  g2.appendChild(mk2('straight', 'Straight bands')); g2.appendChild(mk2('bridle', 'Side-pull bridles'));
+  f.appendChild(Object.assign(document.createElement('div'), {className:'note', textContent:'Element styles to try in each checked gap:'})); f.appendChild(g2);
+  const lc = document.createElement('label'); lc.innerHTML = `<input type="checkbox" ${o.cam?'checked':''}> Winch cam spool (custom part)`; lc.querySelector('input').onchange = e => { o.cam = e.target.checked; save(); }; g.appendChild(lc);
+  f.appendChild(Object.assign(document.createElement('div'), {className:'note', textContent:'Allowed locations:'})); f.appendChild(g);
+  const mm = document.createElement('div'); mm.className = 'chk';
+  for(const k of MAT_KEYS){ const l = document.createElement('label'); l.innerHTML = `<input type="checkbox" ${o.mats[k]?'checked':''}> ${MATS[k].name}`; l.querySelector('input').onchange = e => { o.mats[k] = e.target.checked; save(); }; mm.appendChild(l); }
+  f.appendChild(Object.assign(document.createElement('div'), {className:'note', textContent:'Allowed materials:'})); f.appendChild(mm);
+  const jm = document.createElement('div'); jm.className = 'chk';
+  for(const [k, t] of [['ring','Sliding ring'],['tied','Tied + string'],['point','Point on the band']]){ const l = document.createElement('label'); l.innerHTML = `<input type="checkbox" ${o.jmodes[k]?'checked':''}> ${t}`; l.querySelector('input').onchange = e => { o.jmodes[k] = e.target.checked; save(); }; jm.appendChild(l); }
+  f.appendChild(Object.assign(document.createElement('div'), {className:'note', textContent:'Bridle junction types to try:'})); f.appendChild(jm);
+  const ma = document.createElement('div'); ma.className = 'chk'; ma.appendChild(mk2('moveAnchor', 'Let the tensioner anchor ride on moving stages')); f.appendChild(ma);
+  f.appendChild(numRow('Max side reach for bridles', () => o.reach, v => o.reach = v, 'in', 1, 2, 80));
+  f.appendChild(selRow('Elements per location', [[1,'1'],[2,'2 (mix materials)']], () => o.slots, v => o.slots = +v));
+  f.appendChild(numRow('Max bands/strands each', () => o.maxStrands, v => o.maxStrands = Math.round(v), '', 1, 1, 20));
+  f.appendChild(numRow('Max bands chained', () => o.maxChain, v => o.maxChain = Math.round(v), '', 1, 1, 10));
+  const rr = document.createElement('div'); rr.className = 'chk';
+  for(const r of RATIOS){ const key = ratioKey(r); const l = document.createElement('label'); l.innerHTML = `<input type="checkbox" ${o.ratios[key]?'checked':''}> ${r<1?'1:'+Math.round(1/r):r+':1'}`; l.querySelector('input').onchange = e => { o.ratios[key] = e.target.checked; save(); }; rr.appendChild(l); }
+  f.appendChild(Object.assign(document.createElement('div'), {className:'note', textContent:'Allowed string ratios (band travel : stage travel). Below 1:1 the band moves less and pulls harder, which flattens the curve but takes more rubber.'})); f.appendChild(rr);
+  f.appendChild(numRow('Target net drive force', () => o.target, v => o.target = v, 'lbf', 0.1, -50, 50));
+  f.appendChild(selRow('Objective', [['balanced','Balanced (RMS + ½ worst)'],['rms','Min RMS error'],['max','Min worst-case error']], () => o.objective, v => o.objective = v));
+  f.appendChild(numRow('Penalty per band/strand', () => o.partCost, v => o.partCost = v, 'lbf', 0.01, 0, 2));
+  f.appendChild(selRow('Search method', [['smart','Smart: shape library + least squares (recommended)'],['anneal','Random annealing (old)']], () => o.method || 'smart', v => o.method = v));
+  f.appendChild(numRow('Search iterations (annealing & bridles)', () => o.iters, v => o.iters = Math.round(v), '', 5000, 5000, 1000000));
+}
+
+let raf = 0;
+function changed(){ BCACHE = new WeakMap(); save(); cancelAnimationFrame(raf); raf = requestAnimationFrame(renderAll); }
+
+/* ===================== CHARTS ===================== */
+function prep(cv){
+  const dpr = window.devicePixelRatio || 1, r = cv.getBoundingClientRect();
+  cv.width = Math.max(10, r.width*dpr); cv.height = Math.max(10, r.height*dpr);
+  const ctx = cv.getContext('2d'); ctx.setTransform(dpr,0,0,dpr,0,0);
+  return {ctx, w:r.width, h:r.height};
+}
+function ticks(a, b, n){
+  const span = b - a || 1, raw = span/n, p = Math.pow(10, Math.floor(Math.log10(raw)));
+  const st = [1,2,2.5,5,10].map(s => s*p).find(s => s >= raw) || raw;
+  const out = []; for(let v = Math.ceil(a/st)*st; v <= b + 1e-9; v += st) out.push(+v.toFixed(10)); return out;
+}
+function chart(cv, o){
+  const {ctx, w, h} = prep(cv), ink = css('--ink'), mut = css('--mut'), line = css('--line');
+  const L = 46, R = 12, T = 22, B = 30, pw = w - L - R, ph = h - T - B;
+  let ys = []; o.series.forEach(s => s.y.forEach(v => { if(isFinite(v)) ys.push(v); }));
+  (o.hlines||[]).forEach(l => ys.push(l.y)); (o.fills||[]).forEach(f => { ys.push(...f.lo, ...f.hi); });
+  let y0 = o.ymin ?? Math.min(...ys), y1 = o.ymax ?? Math.max(...ys);
+  if(!ys.length){ y0 = 0; y1 = 1; }
+  if(y1 - y0 < 1e-6){ y0 -= 1; y1 += 1; }
+  const padY = (y1 - y0)*0.06; if(o.ymin === undefined) y0 -= padY; if(o.ymax === undefined) y1 += padY;
+  const x0 = o.xmin ?? Math.min(...o.x), x1 = o.xmax ?? Math.max(...o.x);
+  const X = v => L + (v - x0)/(x1 - x0 || 1)*pw, Y = v => T + (1 - (v - y0)/(y1 - y0))*ph;
+  ctx.font = '11px system-ui,sans-serif'; ctx.lineWidth = 1;
+  ctx.strokeStyle = line; ctx.fillStyle = mut; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+  for(const t of ticks(y0, y1, 5)){ ctx.beginPath(); ctx.moveTo(L, Y(t)); ctx.lineTo(L + pw, Y(t)); ctx.stroke(); ctx.fillText(+t.toFixed(3), L - 5, Y(t)); }
+  ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+  for(const t of ticks(x0, x1, 7)){ ctx.fillText(+t.toFixed(3), X(t), T + ph + 5); }
+  ctx.fillText(o.xl || '', L + pw/2, h - 13);
+  ctx.save(); ctx.translate(11, T + ph/2); ctx.rotate(-Math.PI/2); ctx.fillText(o.yl || '', 0, -6); ctx.restore();
+  if(y0 < 0 && y1 > 0){ ctx.strokeStyle = mut; ctx.beginPath(); ctx.moveTo(L, Y(0)); ctx.lineTo(L+pw, Y(0)); ctx.stroke(); }
+  ctx.save(); ctx.beginPath(); ctx.rect(L, T, pw, ph); ctx.clip();
+  for(const f of (o.fills||[])){
+    ctx.fillStyle = f.c; ctx.beginPath();
+    (f.x||o.x).forEach((xv,i) => { i ? ctx.lineTo(X(xv), Y(f.hi[i])) : ctx.moveTo(X(xv), Y(f.hi[i])); });
+    for(let i=(f.x||o.x).length-1;i>=0;i--) ctx.lineTo(X((f.x||o.x)[i]), Y(f.lo[i]));
+    ctx.fill();
+  }
+  for(const l of (o.hlines||[])){ ctx.strokeStyle = l.c; ctx.setLineDash([5,4]); ctx.lineWidth = 1.2; ctx.beginPath(); ctx.moveTo(L, Y(l.y)); ctx.lineTo(L+pw, Y(l.y)); ctx.stroke(); ctx.setLineDash([]); }
+  for(const s of o.series){
+    const xs = s.x || o.x; ctx.strokeStyle = s.c; ctx.lineWidth = s.w || 1.8; ctx.setLineDash(s.dash || []);
+    ctx.beginPath(); let pen = false;
+    s.y.forEach((v,i) => { if(!isFinite(v)){ pen = false; return; } pen ? ctx.lineTo(X(xs[i]), Y(v)) : ctx.moveTo(X(xs[i]), Y(v)); pen = true; });
+    ctx.stroke(); ctx.setLineDash([]);
+  }
+  if(o.vmark !== undefined){ ctx.strokeStyle = ink; ctx.globalAlpha = .35; ctx.beginPath(); ctx.moveTo(X(o.vmark), T); ctx.lineTo(X(o.vmark), T+ph); ctx.stroke(); ctx.globalAlpha = 1; }
+  ctx.restore();
+  // legend
+  let lx = L; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  for(const s of o.series.concat((o.hlines||[]).filter(l => l.label)).filter(s => s.label)){
+    ctx.fillStyle = s.c; ctx.fillRect(lx, 7, 12, 3); ctx.fillStyle = ink; ctx.fillText(s.label, lx + 16, 9);
+    lx += ctx.measureText(s.label).width + 30; if(lx > w - 60) break;
+  }
+}
+
+/* ===================== LIFT DRAWING ===================== */
+function lamColor(lam, lmax){
+  if(lam <= 1) return css('--gray');
+  const t = Math.min(1, Math.max(0, (lam - 1)/(lmax - 1)));
+  return `hsl(${130 - 130*t},70%,45%)`;
+}
+function spring(ctx, x, y0, y1, amp){
+  const n = Math.max(4, Math.floor(Math.abs(y1 - y0)/5)); ctx.beginPath(); ctx.moveTo(x, y0);
+  for(let i=1;i<n;i++){ ctx.lineTo(x + (i%2 ? amp : -amp), y0 + (y1 - y0)*i/n); } ctx.lineTo(x, y1); ctx.stroke();
+}
+function drawLift(){
+  const cv = $('liftCv'); cv.style.height = ED.on ? '720px' : '560px';
+  const {ctx, w, h} = prep(cv), ink = css('--ink'), mut = css('--mut');
+  const N = cfg.N, H = cfg.stageH, step = 0.75;
+  const camBands = cfg.bands.filter(b => b.on && b.route === 'cam');
+  const totalIn = H + N*cfg.T + N*step + 4, s = (h - 34)/totalIn, ground = h - 18;
+  let maxOut = 0; cfg.bands.forEach(b => { if(b.on && b.route === 'bridle'){ const st = Engine.band(cfg, b, curX); maxOut = Math.max(maxOut, b.cd, -st.J[0]); } });
+  cfg.bands.forEach(b => { if(b.on && b.route === 'net'){ const st = Engine.band(cfg, b, curX); if(!st.m || !st.m.ok) return;
+    for(const nm in st.m.pts){ const q = Engine.netPos(st.m, nm, curX, st.z); maxOut = Math.max(maxOut, -q[0]); } } });
+  const colW = Math.max(14, cfg.stageW*s), colStep = cfg.rail*s, liftW = N*colStep + colW;
+  const leftPad = Math.max(camBands.length ? 110 : 56, 30 + maxOut*s, (w - liftW)*0.55);
+  const Y = v => ground - v*s;
+  const left = k => leftPad + k*colStep;
+  const bot = k => k*step + k*curX, top = k => bot(k) + H;
+  VIEW = {left, s, ground, bot, top, colW, Y};
+  HIT = [];
+  // ground
+  ctx.strokeStyle = mut; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(8, ground + 1); ctx.lineTo(w - 8, ground + 1); ctx.stroke();
+  // stages
+  for(let k=0;k<=N;k++){
+    const c = STAGE_COL[k%STAGE_COL.length], xl = left(k), xr = xl + colW;
+    ctx.globalAlpha = 0.10; ctx.fillStyle = c; ctx.fillRect(xl, Y(top(k)), colW, H*s); ctx.globalAlpha = 1;
+    ctx.strokeStyle = c; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(xl, Y(bot(k))); ctx.lineTo(xl, Y(top(k))); ctx.moveTo(xr, Y(bot(k))); ctx.lineTo(xr, Y(top(k))); ctx.stroke();
+    ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(xl, Y(bot(k))); ctx.lineTo(xr, Y(bot(k))); ctx.moveTo(xl, Y(top(k))); ctx.lineTo(xr, Y(top(k))); ctx.stroke();
+    ctx.fillStyle = c; ctx.font = '600 11px system-ui'; ctx.textAlign = 'center';
+    ctx.fillText(k === 0 ? 'Base' : 'S' + k, xl + colW/2, Y(top(k)) - 4);
+  }
+  // payload box
+  const pk = N; ctx.fillStyle = css('--acc'); ctx.globalAlpha = .8;
+  ctx.fillRect(left(pk) + colW + 3, Y(top(pk)) , 16, 16); ctx.globalAlpha = 1;
+  const pr = 4.5;
+  const pulley = (x, y) => { ctx.strokeStyle = ink; ctx.lineWidth = 1.5; ctx.fillStyle = css('--panel'); ctx.beginPath(); ctx.arc(x, y, pr, 0, 7); ctx.fill(); ctx.stroke(); };
+  const strCol = '#e67700';
+  // drive string: winch on base bottom -> pulley top of base -> bottom of stage 1 (or stage d via its own path)
+  const d = cfg.drive;
+  const wx = left(0) + 10, wy = Y(2.5);
+  {
+    const px = left(d - 1) + colW*0.72, py = Y(top(d - 1) - 1.2);
+    ctx.strokeStyle = strCol; ctx.lineWidth = 1.8; ctx.beginPath();
+    ctx.moveTo(wx, wy); ctx.lineTo(px - pr, py); ctx.arc(px, py, pr, Math.PI, 0); ctx.lineTo(px + pr, Y(bot(d) + 0.3)); ctx.stroke();
+    pulley(px, py);
+    ctx.fillStyle = strCol; ctx.beginPath(); ctx.arc(wx, wy, 6, 0, 7); ctx.fill();
+    ctx.fillStyle = ink; ctx.font = '10px system-ui'; ctx.textAlign = 'left'; ctx.fillText('winch', wx - 14, wy + 16);
+  }
+  // cascade strings (only when stage 1 is driven; otherwise show as the same cascade rigging anyway)
+  for(let k=1;k<N;k++){
+    const px = left(k) + colW*0.72, py = Y(top(k) - 1.2);
+    const ax = left(k - 1) + colW*0.9, ay = Y(bot(k - 1) + 3);
+    ctx.strokeStyle = '#495057'; ctx.lineWidth = 1.4; ctx.setLineDash([]);
+    ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(px - pr, py); ctx.arc(px, py, pr, Math.PI, 0); ctx.lineTo(px + pr, Y(bot(k + 1) + 0.3)); ctx.stroke();
+    ctx.fillStyle = '#495057'; ctx.fillRect(ax - 2, ay - 2, 4, 4);
+    pulley(px, py);
+  }
+  // elements in gaps
+  const lanes = {};
+  cfg.bands.forEach((b, i) => {
+    if(!b.on || b.route !== 'gap') return;
+    const st = Engine.band(cfg, b, curX), m = MATS[b.mat];
+    const g = b.gap; lanes[g] = (lanes[g] || 0) + 1; const lane = lanes[g] - 1;
+    const xl = left(g) + Math.min(7, colW*0.25) + lane*5;
+    const usable = H - 4, y0 = bot(g) + 1.5;
+    const col = lamColor(st.lam, m.lmax), bc = BAND_COL[i%BAND_COL.length];
+    // band snakes up/down in columns of 'usable' length
+    let rem = Math.max(0.3, st.Lb), cx = xl, up = true, cy = y0;
+    ctx.lineWidth = st.lam <= 1 ? 1 : 2.2; ctx.strokeStyle = col; if(st.lam <= 1) ctx.setLineDash([3,3]);
+    ctx.fillStyle = bc; ctx.fillRect(xl - 3, Y(y0) - 1, 6, 3);
+    let guard = 0;
+    while(rem > 1e-6 && guard++ < 30){
+      const seg = Math.min(rem, usable); const ny = up ? cy + seg : cy - seg;
+      spring(ctx, cx, Y(cy), Y(ny), 2.2); rem -= seg; cy = ny;
+      if(rem > 1e-6){ ctx.beginPath(); ctx.moveTo(cx, Y(cy)); ctx.lineTo(cx + 3, Y(cy)); ctx.stroke(); cx += 3; up = !up; }
+    }
+    ctx.setLineDash([]);
+    // string from band end up to the stage-g top pulley, over, down to stage g+1 bottom
+    const px = cx + 2, py = Y(top(g) - 2.6 - lane*0.9);
+    ctx.strokeStyle = bc; ctx.lineWidth = 1.1;
+    ctx.beginPath(); ctx.moveTo(cx, Y(cy)); ctx.lineTo(px - 2.5, py);
+    ctx.arc(px, py, 2.5, Math.PI, 0);
+    const ax = Math.max(px + 2.5, left(g + 1) + 4);
+    if(b.reeve < 1){ ctx.fillStyle = css('--panel'); ctx.beginPath(); ctx.arc(cx, Y(cy), 3.5, 0, 7); ctx.fill(); ctx.stroke(); ctx.beginPath(); ctx.moveTo(cx, Y(cy)); }
+    for(let r=1;r<Math.round(b.reeve);r++){ ctx.lineTo(px + 2.5, Y(bot(g + 1) + 1.5)); ctx.lineTo(px + 2.5 + 2*r, Y(top(g) - 2.6 - lane*0.9)); }
+    ctx.lineTo(px + 2.5, Y(bot(g + 1) + 0.6)); ctx.lineTo(ax, Y(bot(g + 1) + 0.6)); ctx.stroke();
+    ctx.fillStyle = bc; ctx.beginPath(); ctx.arc(px, py, 2.5, 0, 7); ctx.fill();
+    ctx.font = '10px system-ui'; ctx.textAlign = 'left'; ctx.fillStyle = bc;
+    ctx.fillText('E' + (i + 1) + (b.reeve !== 1 ? (b.reeve < 1 ? ' 1:'+Math.round(1/b.reeve) : ' '+b.reeve+':1') : ''), xl - 4, Y(y0) + 12);
+  });
+  // side-pull bridles, drawn at true lateral scale out from the stage rail
+  cfg.bands.forEach((b, i) => {
+    if(!b.on || b.route !== 'bridle') return;
+    const st = Engine.band(cfg, b, curX), g = b.gap, bc = BAND_COL[i%BAND_COL.length];
+    const X = u => left(g) + u*s, YY = v => Y(bot(g) + v), {A, P, C} = st.g, J = st.J;
+    const Sx = left(g + 1) + 4, Sy = Y(bot(g + 1) + 1);
+    ctx.setLineDash([]);
+    ctx.lineWidth = b.mat === 'string' ? 1.6 : 3; ctx.strokeStyle = b.mat === 'string' ? strCol : lamColor(st.lam, MATS[b.mat].lmax);
+    const md = jmode(b);
+    ctx.beginPath(); ctx.moveTo(X(A[0]), YY(A[1])); ctx.lineTo(X(J[0]), YY(J[1])); if(md === 'ring') ctx.lineTo(X(P[0]), YY(P[1])); ctx.stroke();
+    if(md === 'point'){ ctx.strokeStyle = lamColor(st.lamB, MATS[b.mat].lmax); ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(X(J[0]), YY(J[1])); ctx.lineTo(X(P[0]), YY(P[1])); ctx.stroke(); }
+    if(md === 'tied'){ ctx.strokeStyle = strCol; ctx.lineWidth = 1.4; ctx.beginPath(); ctx.moveTo(X(J[0]), YY(J[1])); ctx.lineTo(X(P[0]), YY(P[1])); ctx.stroke(); }
+    ctx.strokeStyle = bc; ctx.lineWidth = 1.2; ctx.beginPath(); ctx.moveTo(X(P[0]), YY(P[1])); ctx.lineTo(Sx, Sy); ctx.stroke();
+    ctx.strokeStyle = lamColor(st.lam2, MATS[b.smat].lmax); ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(X(C[0]), YY(C[1])); ctx.lineTo(X(J[0]), YY(J[1])); ctx.stroke();
+    ctx.fillStyle = bc; ctx.fillRect(X(A[0]) - 3, YY(A[1]) - 3, 6, 6); ctx.fillRect(X(C[0]) - 3, YY(C[1]) - 3, 6, 6); ctx.fillRect(Sx - 2, Sy - 2, 4, 4);
+    ctx.strokeStyle = st.stable ? ink : '#e03131'; ctx.lineWidth = 1.5; ctx.fillStyle = css('--panel'); ctx.beginPath(); ctx.arc(X(J[0]), YY(J[1]), 4, 0, 7); ctx.fill(); ctx.stroke();
+    pulley(X(P[0]), YY(P[1]));
+    ctx.fillStyle = bc; ctx.font = '10px system-ui'; ctx.textAlign = 'center'; ctx.fillText('E' + (i + 1), X(C[0]), YY(C[1]) + 14);
+  });
+  // string / pulley networks
+  cfg.bands.forEach((b, i) => {
+    if(!b.on || b.route !== 'net') return;
+    const st = Engine.band(cfg, b, curX), m = st.m; if(!m || !m.ok) return;
+    const bc = BAND_COL[i%BAND_COL.length];
+    const pix = nm => { const p = m.pts[nm];
+      if(p.body < 0){ const q = Engine.netPos(m, nm, curX, st.z); return [left(0) + q[0]*s, Y(q[1])]; }
+      return [left(p.body) + p.u*s, Y(bot(p.body) + p.v)]; };
+    const inner = new Set(); m.segs.forEach(sg => sg.path.slice(1, -1).forEach(n => inner.add(n)));
+    const editing = ED.on && ED.bi === i, acc = css('--acc');
+    m.segs.forEach((sg, k) => {
+      const sr = st.segs[k], elastic = sg.kind !== 'string', pts = sg.path.map(pix);
+      if(editing && ED.sel && ED.sel.type === 'seg' && ED.sel.k === k){ ctx.strokeStyle = acc; ctx.globalAlpha = 0.35; ctx.lineWidth = 10; ctx.beginPath(); pts.forEach((q, j) => j ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1])); ctx.stroke(); ctx.globalAlpha = 1; }
+      ctx.strokeStyle = elastic ? lamColor(sr.lam, MATS[sg.mat].lmax) : (sr.T > 0 ? strCol : css('--gray'));
+      ctx.lineWidth = elastic ? 2 + Math.min(4, sg.items.length) : 1.5; ctx.setLineDash(sr.T > 0 ? [] : [3,3]);
+      ctx.beginPath(); pts.forEach((q, j) => j ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1])); ctx.stroke(); ctx.setLineDash([]);
+      if(editing) HIT.push({type:'seg', k, pts});
+    });
+    for(const nm in m.pts){ const p = m.pts[nm], q = pix(nm);
+      if(p.body < 0){ ctx.strokeStyle = st.stable ? ink : '#e03131'; ctx.lineWidth = 1.5; ctx.fillStyle = css('--panel'); ctx.beginPath(); ctx.arc(q[0], q[1], 4, 0, 7); ctx.fill(); ctx.stroke(); }
+      else if(inner.has(nm)) pulley(q[0], q[1]);
+      else { ctx.fillStyle = bc; ctx.fillRect(q[0] - 3, q[1] - 3, 6, 6); }
+      if(editing && ((ED.sel && ED.sel.type === 'pt' && ED.sel.name === nm) || ED.path.includes(nm))){ ctx.strokeStyle = acc; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(q[0], q[1], 8, 0, 7); ctx.stroke(); }
+      ctx.fillStyle = bc; ctx.font = '10px system-ui'; ctx.textAlign = 'right'; ctx.fillText(nm, q[0] - 6, q[1] - 5);
+      if(editing) HIT.push({type:'pt', name:nm, x:q[0], y:q[1]});
+    }
+    if(editing && ED.path.length && ED.mouse){ ctx.strokeStyle = acc; ctx.setLineDash([4,3]); ctx.lineWidth = 1.5; ctx.beginPath();
+      ED.path.forEach((nm, j) => { const q = pix(nm); j ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]); }); ctx.lineTo(ED.mouse[0], ED.mouse[1]); ctx.stroke(); ctx.setLineDash([]); }
+  });
+  // cam elements, drawn horizontally along the chassis
+  let ci = 0;
+  cfg.bands.forEach((b, i) => {
+    if(!b.on || b.route !== 'cam') return;
+    const st = Engine.band(cfg, b, curX), m = MATS[b.mat], bc = BAND_COL[i%BAND_COL.length];
+    const yy = Y(5 + ci*3.2); ci++;
+    const maxW = wx - 14; let rem = st.Lb*s, x = wx - 10, dir = -1, lines = 0;
+    ctx.strokeStyle = lamColor(st.lam, m.lmax); ctx.lineWidth = 2;
+    let yrow = yy;
+    while(rem > 0 && lines < 8){ const seg = Math.min(rem, maxW - 6); const nx = x + dir*seg;
+      ctx.beginPath(); const n = Math.max(4, Math.floor(seg/5)); ctx.moveTo(x, yrow);
+      for(let j=1;j<n;j++) ctx.lineTo(x + dir*seg*j/n, yrow + (j%2 ? 2 : -2)); ctx.lineTo(nx, yrow); ctx.stroke();
+      rem -= seg; x = nx; dir = -dir; if(rem > 0){ ctx.beginPath(); ctx.moveTo(x, yrow); ctx.lineTo(x, yrow - 4); ctx.stroke(); yrow -= 4; } lines++; }
+    ctx.strokeStyle = bc; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(wx - 10, yy); ctx.lineTo(wx, wy); ctx.stroke();
+    ctx.fillStyle = bc; ctx.font = '10px system-ui'; ctx.textAlign = 'left'; ctx.fillText('E' + (i+1) + ' cam', 6, yy - 6);
+  });
+  // net force arrow at top
+  const r = Engine.at(cfg, curX); const net = r.net/LBF;
+  ctx.fillStyle = ink; ctx.font = '600 12px system-ui'; ctx.textAlign = 'left';
+  ctx.fillText(`Drive string: ${net.toFixed(2)} lbf`, 8, 16);
+  ctx.font = '11px system-ui'; ctx.fillStyle = mut;
+  ctx.fillText(`Top stage at ${(cfg.N*curX).toFixed(1)} in`, 8, 31);
+  // stretch legend
+  const lgx = w - 100; for(let j=0;j<=20;j++){ ctx.fillStyle = `hsl(${130 - 130*j/20},70%,45%)`; ctx.fillRect(lgx + j*4, 8, 4, 7); }
+  ctx.fillStyle = mut; ctx.font = '10px system-ui'; ctx.textAlign = 'left'; ctx.fillText('λ=1', lgx - 2, 26); ctx.textAlign = 'right'; ctx.fillText('λmax', lgx + 84, 26);
+}
+
+/* ===================== RENDER ===================== */
+let lastCurve = null;
+function stats(curve){
+  const ns = curve.map(p => p.net/LBF), tgt = cfg.opt.target;
+  const mx = Math.max(...ns), mn = Math.min(...ns), mean = ns.reduce((a,b) => a+b, 0)/ns.length;
+  const rms = Math.sqrt(ns.reduce((a,v) => a + (v - tgt)**2, 0)/ns.length);
+  const As = curve.map(p => p.A/LBF), Amx = Math.max(...As), Amn = Math.min(...As);
+  return {mx, mn, mean, rms, swing: mx - mn, W: curve[0].W/LBF/cfg.drive, Amx, Amn};
+}
+function renderAll(light){
+  const curve = Engine.curve(cfg); lastCurve = curve;
+  const hs = curve.map(p => p.h), hNow = cfg.N*curX;
+  const net = curve.map(p => p.net/LBF), fr = cfg.fric;
+  chart($('fCv'), {x:hs, xl:'top stage height (in)', yl:'lbf at drive string', vmark:hNow,
+    fills:[{lo:net.map(v => v - fr), hi:net.map(v => v + fr), c:'rgba(217,72,15,0.12)'}],
+    hlines:[{y:cfg.opt.target, c:css('--mut'), label:'target'}],
+    series:[
+      {y:curve.map(p => p.W/LBF/cfg.drive), c:'#868e96', label:'gravity load', dash:[6,3]},
+      {y:curve.map(p => p.A/LBF/cfg.drive), c:'#1971c2', label:'band assist'},
+      {y:net, c:'#d9480f', w:2.8, label:'net (motor)'}]});
+  // stretch chart
+  const ss = [], hl = [];
+  cfg.bands.forEach((b,i) => { if(!b.on) return;
+    if(b.route === 'net'){ const m = netModel(b); if(m.ok) m.segs.forEach((sg, k) => sg.items.forEach((it, j) => ss.push({y:curve.map(p => p.bands[i].segs[k] ? p.bands[i].segs[k].lams[j] : NaN), c:BAND_COL[(i + k)%BAND_COL.length], dash:j ? [4,2] : [], label:`E${i+1}:${sg.path[0]}→${sg.path[sg.path.length-1]}${sg.items.length > 1 ? ' #' + (j+1) : ''}`}))); return; }
+    (b.stack || []).forEach((it, j) => ss.push({y:curve.map(p => p.bands[i].lams ? p.bands[i].lams[j+1] : NaN), c:BAND_COL[i%BAND_COL.length], dash:[4,2], w:1.3, label:`E${i+1} stack #${j+2}`}));
+    if(b.mat !== 'string') ss.push({y:curve.map(p => p.bands[i].lam), c:BAND_COL[i%BAND_COL.length], label:'E'+(i+1)+(b.route === 'bridle' ? ' main' : '')});
+    if(b.route === 'bridle' && jmode(b) === 'point') ss.push({y:curve.map(p => p.bands[i].lamB), c:BAND_COL[i%BAND_COL.length], dash:[2,2], w:1.4, label:'E'+(i+1)+' main (stage side)'});
+    if(b.route === 'bridle') ss.push({y:curve.map(p => p.bands[i].lam2), c:BAND_COL[i%BAND_COL.length], dash:[5,3], label:'E'+(i+1)+' tensioner'}); });
+  const netMats = b => { if(b.route !== 'net') return (b.stack || []).map(it => it.mat); const m = netModel(b); return m.ok ? m.segs.flatMap(sg => sg.items.map(it => it.mat)) : []; };
+  const lms = [...new Set(cfg.bands.filter(b => b.on).flatMap(b => [b.mat !== 'string' ? MATS[b.mat].lmax : null, b.route === 'bridle' ? MATS[b.smat].lmax : null, ...netMats(b).map(k => MATS[k].lmax)]).filter(v => v))];
+  lms.forEach(l => hl.push({y:l, c:'#e03131'})); hl.push({y:1, c:css('--mut')});
+  chart($('sCv'), {x:hs, xl:'top stage height (in)', yl:'stretch λ', vmark:hNow, series:ss, hlines:hl, ymin:0});
+  // material curves
+  const used = [...new Set(cfg.bands.filter(b => b.on).flatMap(b => [b.mat, b.route === 'bridle' ? b.smat : null, ...netMats(b)]).filter(k => k && k !== 'string'))]; if(!used.length) used.push('b64');
+  const lx = []; for(let l=1; l<=6.001; l+=0.05) lx.push(l);
+  const ms = [];
+  used.forEach((k, j) => {
+    const c = ['#495057','#1971c2','#2f9e44','#9c36b5','#e8590c','#0c8599'][j%6];
+    ms.push({y:lx.map(l => Engine.tension(k, l)/LBF), c, label:MATS[k].name, w:1.3});
+    cfg.bands.forEach((b,i) => { if(!b.on) return;
+      if(b.route === 'net'){ const m = netModel(b); if(m.ok) m.segs.forEach((sg, kk) => sg.items.forEach((it, jj) => { if(it.mat !== k) return;
+        const la = curve.map(p => p.bands[i].segs[kk] ? p.bands[i].segs[kk].lams[jj] : 1), lo = Math.max(1, Math.min(...la)), hi = Math.max(...la);
+        const xs = [], ys = []; for(let l=lo; l<=hi+1e-9; l += Math.max(0.01,(hi-lo)/40)){ xs.push(l); ys.push(Engine.tension(k,l)/LBF); }
+        ms.push({x:xs, y:ys, c:BAND_COL[(i + kk)%BAND_COL.length], w:5}); })); return; }
+      (b.stack || []).forEach((it, jj) => { if(it.mat !== k) return; const la = curve.map(p => p.bands[i].lams[jj+1]), lo = Math.max(1, Math.min(...la)), hi = Math.max(...la);
+        const xs = [], ys = []; for(let l=lo; l<=hi+1e-9; l += Math.max(0.01,(hi-lo)/40)){ xs.push(l); ys.push(Engine.tension(k,l)/LBF); } ms.push({x:xs, y:ys, c:BAND_COL[i%BAND_COL.length], w:5}); });
+      for(const [mk, key] of [[b.mat, 'lam'], [b.route === 'bridle' ? b.smat : null, 'lam2']]){ if(mk !== k) continue;
+      const la = curve.map(p => p.bands[i][key]), lo = Math.max(1, Math.min(...la)), hi = Math.max(...la);
+      const xs = [], ys = []; for(let l=lo; l<=hi+1e-9; l += Math.max(0.01,(hi-lo)/40)){ xs.push(l); ys.push(Engine.tension(k,l)/LBF); }
+      ms.push({x:xs, y:ys, c:BAND_COL[i%BAND_COL.length], w:5}); }
+    });
+  });
+  chart($('mCv'), {x:lx, xl:'stretch λ (length / rest length)', yl:'lbf per strand', series:ms, ymin:0});
+  // sim
+  if(light === true){ drawLift(); readout(); return; }
+  const sim = Engine.simulate(cfg);
+  chart($('tCv'), {x:sim.up.tr.map(p => p.t), xl:'time (s)', yl:'top stage height (in)',
+    xmin:0, xmax:Math.max(sim.up.time, sim.down.time) || 1, ymin:0, ymax:cfg.N*cfg.T*1.02,
+    series:[{y:sim.up.tr.map(p => p.h), c:'#2f9e44', label:'raise, full power'},
+            {x:sim.down.tr.map(p => p.t), y:sim.down.tr.map(p => p.h), c:'#1971c2', label:'lower, full power'}]});
+  $('simTxt').textContent = `Raise: ${sim.up.done ? sim.up.time.toFixed(2)+' s' : 'stalls, never reaches the top'}  ·  Lower: ${sim.down.done ? sim.down.time.toFixed(2)+' s' : 'stalls, never reaches the bottom'}  ·  Effective moving mass ${(Engine.inertia(cfg)/LB).toFixed(1)} lb (Σk²m).`;
+  // KPIs
+  const st = stats(curve);
+  const stallF = cfg.motors*CARTS[cfg.cart].t*cfg.gear*0.9/(cfg.spoolD/2*IN)/LBF;
+  const holds = curve.filter(p => Math.abs(p.net/LBF) <= cfg.fric).length/curve.length;
+  $('kpis').innerHTML = [
+    ['Gravity load', st.W.toFixed(2)+' lbf'],
+    ['Net force range', `${st.mn.toFixed(2)} … ${st.mx.toFixed(2)}`],
+    ['Swing (max−min)', st.swing.toFixed(2)+' lbf'],
+    ['RMS error to target', st.rms.toFixed(2)+' lbf'],
+    ['Peak % motor stall', (100*Math.max(Math.abs(st.mx), Math.abs(st.mn))/stallF).toFixed(0)+'%'],
+    ['Holds unpowered', (holds*100).toFixed(0)+'% of travel'],
+  ].map(([l,v]) => `<div class="kpi"><div class="v">${v}</div><div class="l">${l}</div></div>`).join('');
+  drawLift(); readout(); sheet(curve);
+  $('hSlider').value = Math.round(1000*curX/cfg.T); $('hTxt').textContent = (cfg.N*curX).toFixed(1) + ' in';
+}
+function readout(){
+  const r = Engine.at(cfg, curX);
+  const rows = [['Gravity (gen.)', (r.W/LBF).toFixed(2)+' lbf'], ['Band assist (gen.)', (r.A/LBF).toFixed(2)+' lbf'],
+    ['Drive string', (r.net/LBF).toFixed(2)+' lbf'], ['Spool torque', (r.net*cfg.spoolD/2*IN).toFixed(3)+' N·m']];
+  cfg.bands.forEach((b,i) => { const s = r.bands[i]; if(!s) return;
+    if(b.route === 'net'){ if(s.err){ rows.push([`E${i+1}`, 'error']); return; } rows.push([`E${i+1} pull on lift`, `${(s.Q/LBF).toFixed(2)} lbf`]);
+      s.m.segs.forEach((sg, k) => rows.push([`E${i+1} ${sg.path[0]}→${sg.path[sg.path.length-1]} ${sg.kind === 'string' ? 'string' : 'λ'}`, `${sg.kind === 'string' ? '' : s.segs[k].lam.toFixed(2) + ' / '}${(s.segs[k].T/LBF).toFixed(2)} lbf`])); return; }
+    if(b.route === 'bridle'){ rows.push([`E${i+1} main λ / pull`, `${isFinite(s.lam) ? s.lam.toFixed(2) : 'string'} / ${(s.T/LBF).toFixed(2)} lbf`]); rows.push([`E${i+1} side λ / pull`, `${s.lam2.toFixed(2)} / ${(s.Tc/LBF).toFixed(2)} lbf`]); }
+    else rows.push([`E${i+1} λ / tension`, `${s.lam.toFixed(2)} / ${(s.T/LBF).toFixed(2)} lbf`]); });
+  $('readout').innerHTML = rows.map(([a,b]) => `<div><span>${a}</span><b>${b}</b></div>`).join('');
+}
+function sheet(curve){
+  const lines = [];
+  const st = stats(curve);
+  lines.push(`Lift: ${cfg.N} stages, ${cfg.stageH}" long, ${cfg.T}" travel each → ${cfg.N*cfg.T}" total. Winch pulls stage ${cfg.drive}.`);
+  lines.push(`Gravity at drive string: ${st.W.toFixed(2)} lbf. Net with bands: ${st.mn.toFixed(2)} to ${st.mx.toFixed(2)} lbf (swing ${st.swing.toFixed(2)}).`);
+  lines.push('');
+  cfg.bands.forEach((b,i) => {
+    if(!b.on) return;
+    if(b.route === 'bridle'){ bridleSheet(lines, b, i, curve); return; }
+    if(b.route === 'net'){ netSheet(lines, b, i, curve); return; }
+    const m = MATS[b.mat], L0 = Engine.rest(b), s0 = curve[0].bands[i], s1 = curve[curve.length-1].bands[i];
+    const where = b.route === 'cam' ? `spiral cam r=${b.r0.toFixed(2)}"→${b.r1.toFixed(2)}" on a shaft geared ${(b.cg||1)}:1 down from the winch` : `${gapName(b.gap)}, string ratio ${ratioName(b.reeve)}`;
+    const what = (b.stack && b.stack.length ? 'stack: ' : '') + (m.kind === 'band' ? `${b.strands}× ${m.name}${b.custom ? ` at a custom rest length of ${L0.toFixed(2)}"` : b.chain>1?`, ${b.chain} chained in series (${L0.toFixed(1)}" rest)`:''}`
+                                   : `${b.strands} strand(s) of ${m.name}, cut rest length ${L0.toFixed(2)}" (+ extra for knots)`);
+    lines.push(`E${i+1}: ${what}`);
+    (b.stack || []).forEach((it, j) => lines.push(`    + ${it.strands}× ${MATS[it.mat].name}, rest ${(+it.L0).toFixed(2)}" (λ ${s0.lams[j+1].toFixed(2)} → ${Math.max(0, s1.lams[j+1]).toFixed(2)})${s0.lams[j+1] > MATS[it.mat].lmax ? '  ⚠ over recommended stretch' : ''}`));
+    lines.push(`    at ${where}`);
+    lines.push(`    tie the string so the elastic is ${s0.Lb.toFixed(2)}" long with the lift fully DOWN (λ ${s0.lam.toFixed(2)}),`);
+    lines.push(`    shrinking to ${Math.max(L0, s1.Lb).toFixed(2)}" at the top (λ ${s1.lam.toFixed(2)}${s1.lam<1?', SLACK':''}).`);
+    lines.push(`    tension ${(s0.T/LBF).toFixed(2)} → ${(s1.T/LBF).toFixed(2)} lbf total.${s0.lam > m.lmax ? '  ⚠ over recommended stretch' : ''}${b.route!=='cam' && s0.Lb > cfg.space[b.gap] + 0.05 ? '  ⚠ longer than the band run you allowed' : ''}`);
+  });
+  if(cfg.bands.some(b => b.on && b.route === 'cam')) lines.push('\nNote: a spiral cam spool is a custom part. Check your game rules before building one.');
+  $('sheet').textContent = lines.join('\n');
+}
+
+function netSheet(lines, b, i, curve){
+  const s0 = curve[0].bands[i], s1 = curve[curve.length-1].bands[i], m = s0.m;
+  if(!m || !m.ok){ lines.push(`E${i+1}: network has an error: ${s0.err}`); return; }
+  const f = v => isFinite(v) ? v.toFixed(2) : '–', unstable = curve.some(p => !p.bands[i].stable);
+  lines.push(`E${i+1}: string/pulley network. Pull on the lift ${(s0.Q/LBF).toFixed(2)} → ${(s1.Q/LBF).toFixed(2)} lbf${unstable ? '  ⚠ a free point goes unstable (snap-through) somewhere' : ''}`);
+  m.segs.forEach((sg, k) => { const a = s0.segs[k], z = s1.segs[k];
+    const what = sg.kind === 'string' ? `string ${sg.str.toFixed(2)}"` : sg.items.map(it => `${it.strands}× ${MATS[it.mat].name} (rest ${it.rest.toFixed(2)}")`).join(' + ') + ` side by side, + ${sg.str.toFixed(2)}" string`;
+    lines.push(`    ${sg.path.join('→')}: ${what}`);
+    lines.push(`        path ${a.L.toFixed(2)}" → ${z.L.toFixed(2)}", tension ${(a.T/LBF).toFixed(2)} → ${(z.T/LBF).toFixed(2)} lbf`);
+    sg.items.forEach((it, j) => lines.push(`        ${MATS[it.mat].name}: λ ${f(a.lams[j])} → ${f(z.lams[j])}${Math.max(a.lams[j], z.lams[j]) > MATS[it.mat].lmax ? '  ⚠ over recommended stretch' : ''}`)); });
+  m.free.forEach((nm, k) => lines.push(`    free point ${nm}: (${s0.z[2*k].toFixed(1)}, ${s0.z[2*k+1].toFixed(1)}) → (${s1.z[2*k].toFixed(1)}, ${s1.z[2*k+1].toFixed(1)})  [in, sideways/up from the base]`));
+}
+function bridleSheet(lines, b, i, curve){
+  const s0 = curve[0].bands[i], s1 = curve[curve.length-1].bands[i], f = v => isFinite(v) ? v.toFixed(2) : '–';
+  const st = b.gap === 0 ? 'the base' : 'stage ' + b.gap, unstable = curve.some(p => !p.bands[i].stable);
+  const md = jmode(b), cbName = (k => k === 0 ? 'the base' : 'stage ' + k)(b.gap + (b.cb || 0));
+  lines.push(`E${i+1}: side-pull bridle, ${gapName(b.gap)} (${md === 'point' ? `tensioner grabs the main band ${(b.frac*100).toFixed(0)}% of the way from its anchor` : md === 'tied' ? 'tied junction' : 'sliding ring at the junction'})`);
+  lines.push(`    tensioner anchored on ${cbName}${b.cb ? ' (moves with the lift)' : ''}`);
+  lines.push(`    main: ${b.mat === 'string' ? 'plain string' : `${b.strands} strand(s) of ${MATS[b.mat].name}, rest length ${b.L0.toFixed(2)}"`}, with ${b.str.toFixed(2)}" of string in series`);
+  lines.push(`      route: anchor on ${st} ${b.ay.toFixed(1)}" above its bottom → junction → top pulley of ${st} → bottom of stage ${b.gap+1}`);
+  lines.push(`    side: ${b.sstr} strand(s) of ${MATS[b.smat].name}, rest ${b.sL0.toFixed(2)}" + ${b.sstrL.toFixed(2)}" string, anchored ${b.cd.toFixed(1)}" out from the rail, ${b.cy.toFixed(1)}" up`);
+  lines.push(`    junction: ${(-s0.J[0]).toFixed(1)}" out, ${s0.J[1].toFixed(1)}" up (lift down) → ${(-s1.J[0]).toFixed(1)}" out, ${s1.J[1].toFixed(1)}" up (lift up)`);
+  lines.push(`    main λ ${f(s0.lam)} → ${f(s1.lam)}${md === 'point' ? ` | stage side ${f(s0.lamB)} → ${f(s1.lamB)}` : ''}, tensioner λ ${f(s0.lam2)} → ${f(s1.lam2)}; pull on stage ${b.gap+1}: ${(s0.Q/LBF).toFixed(2)} → ${(s1.Q/LBF).toFixed(2)} lbf${unstable ? '  ⚠ junction goes unstable (snap-through) somewhere' : ''}`);
+}
+
+/* ===================== OPTIMIZER ===================== */
+let optRunning = false;
+function slotTemplate(){
+  const o = cfg.opt, slots = [];
+  for(let g=0; g<cfg.N; g++) if(o.gaps[g]){
+    if(o.straight) for(let j=0;j<o.slots;j++) slots.push({route:'gap', gap:g});
+    if(o.bridle) slots.push({route:'bridle', gap:g});
+  }
+  if(o.cam) for(let j=0;j<o.slots;j++) slots.push({route:'cam', gap:0});
+  return slots;
+}
+function decode(gen, slots){
+  const o = cfg.opt, out = [];
+  gen.forEach((s, i) => {
+    if(!s.on) return;
+    const sl = slots[i]; if(sl.route === 'bridle'){ out.push(decodeBridle(s, sl)); return; }
+    const mk = s.mat, m = MATS[mk];
+    const space = sl.route === 'cam' ? cfg.camSpace : cfg.space[sl.gap];
+    const rD = cfg.spoolD/2;
+    const b = {route:sl.route, gap:sl.gap, mat:mk, strands:s.strands, chain:s.chain, reeve:sl.route === 'cam' ? 1 : s.reeve, cg:s.cg, r0:Math.min(2, Math.max(0.25, s.k0*rD*s.cg)), r1:Math.min(2, Math.max(0.25, s.k0*s.gr*rD*s.cg)), on:true};
+    if(m.kind === 'tube'){ b.lam0 = s.lam0; b.L0 = Math.max(1.5, s.u*space/s.lam0); }
+    else { b.L0 = 8; const rest = s.chain*m.L0; b.lam0 = Math.min(s.lam0, space/rest); }
+    out.push(b);
+  });
+  return out;
+}
+/* bridle genes describe the design intent at the bottom position (junction location, main preload),
+   then the side anchor is placed exactly on the line that balances the junction there. */
+function decodeBridle(s, sl){
+  const H = cfg.stageH, R = cfg.opt.reach, cl = (v, a, b) => Math.max(a, Math.min(b, v));
+  const ay = cl(s.ay, 0, H - 2), ds = cl(s.ds, 1, R), Lm = cl(s.Lm, 2, 80), sL0in = cl(s.sL0, 1.5, 60);
+  const A = [0, ay], P = [0, H - 1], S = [1.5, 1.75], J = [cl(s.ju, -R, -0.5), cl(s.jv, -2, H + 2)];
+  const u = p => { const dx = p[0] - J[0], dy = p[1] - J[1], l = Math.hypot(dx, dy) || 1e-9; return [dx/l, dy/l, l]; };
+  const a = u(A), p = u(P), lPS = Math.hypot(P[0] - S[0], P[1] - S[1]);
+  if(!cfg.opt.jmodes[['ring','tied','point'][s.jm|0]]) s.jm = pickJm();
+  let jm = ['ring','tied','point'][s.jm|0]; if(jm === 'point' && s.mat === 'string') jm = 'tied';
+  const m = Math.max(0, Math.min(cfg.N - sl.gap, s.cb|0));
+  const b = {route:'bridle', gap:sl.gap, mat:s.mat, strands:s.strands, L0:Lm, ay, jmode:jm, tied:jm === 'tied', str2:p[2] + lPS, smat:s.smat, sstr:s.sstr,
+             cb:m, frac:0.5, on:true, lam0:1, reeve:1, chain:1, r0:0.5, r1:0.5};
+  const Lmain = jm === 'ring' ? a[2] + p[2] + lPS : a[2];   // length the (first) main element spans at the bottom position
+  let Ta, pointMode = jm === 'point';
+  if(pointMode){ const lam = cl(s.lamM, 1.05, MATS[s.mat].lmax); let f = a[2]/(lam*Lm); if(f > 0.9){ b.L0 = a[2]/(lam*0.9); f = 0.9; } if(f < 0.05) f = 0.05;
+    b.frac = f; b.str = 0; Ta = s.strands*Engine.tension(s.mat, a[2]/(f*b.L0)); }
+  else if(s.mat === 'string'){ Ta = cl(s.TmLbf, 0.5, 80)*LBF; b.str = Lmain - Ta/Engine.K_STR; b.L0 = 1; b.strands = 1; }
+  else { const lam = cl(s.lamM, 1.05, MATS[s.mat].lmax); if(lam*b.L0 > Lmain) b.L0 = Lmain/lam; b.str = Lmain - lam*b.L0; Ta = s.strands*Engine.tension(s.mat, lam); }
+  // side direction & tension that balance the junction at the bottom position
+  let cx, cy, Tc;
+  if(jm === 'ring'){ const Fx = Ta*(a[0] + p[0]), Fy = Ta*(a[1] + p[1]); Tc = Math.hypot(Fx, Fy) || 1e-9; cx = -Fx/Tc; cy = -Fy/Tc; }
+  else {   // Ta·â + Tp·p̂ + Tc·ĉ = 0 with ĉ chosen by the gene angle; solve for Tp, Tc
+    const th = cl(s.th, -1.45, 1.45); cx = -Math.cos(th); cy = Math.sin(th);
+    const det = p[0]*cy - cx*p[1], bx = -Ta*a[0], by = -Ta*a[1];
+    const Tp = (bx*cy - cx*by)/det; Tc = (p[0]*by - bx*p[1])/det;
+    if(!(Tp > 0) || !(Tc > 0) || !isFinite(Tc)){ Tc = 1; b.str2 = p[2] + lPS + 1; }   // infeasible: leave slack, cost will reject
+    else if(pointMode){ const rest2 = (1 - b.frac)*b.L0, l2 = Engine.invTension(s.mat, Tp/s.strands);
+      b.str = isFinite(l2) ? Math.max(0, p[2] + lPS - l2*rest2) : 0; }
+  }
+  b.cd = -(J[0] + ds*cx); b.cy = J[1] + ds*cy - m*0.75;
+  const ls = Engine.invTension(s.smat, Tc/s.sstr);
+  if(!isFinite(ls)){ b.sL0 = sL0in; b.sstrL = 0; }
+  else { const sL0 = Math.max(1.5, Math.min(sL0in, ds/ls)); b.sL0 = sL0; b.sstrL = Math.max(0, ds - ls*sL0); }
+  b.J0 = J.slice();
+  return b;
+}
+function pickJm(){ const a = ['ring','tied','point'].map((k, i) => cfg.opt.jmodes[k] ? i : -1).filter(i => i >= 0); return a.length ? a[Math.floor(Math.random()*a.length)] : 0; }
+function randBridle(allowed){
+  const o = cfg.opt, H = cfg.stageH, R = o.reach, pick = a => a[Math.floor(Math.random()*a.length)];
+  return {kind:'bridle', on:Math.random() < 0.8, mat:Math.random() < 0.3 ? 'string' : pick(allowed), strands:1 + Math.floor(Math.random()*o.maxStrands),
+    Lm:4 + Math.random()*25, lamM:1.5 + Math.random()*2.5, TmLbf:2 + Math.random()*25,
+    ju:-(1 + Math.random()*0.7*R), jv:2 + Math.random()*(H - 4), ay:0.5 + Math.random()*H*0.5, ds:2 + Math.random()*(R - 2),
+    smat:pick(allowed), sstr:1 + Math.floor(Math.random()*o.maxStrands), sL0:3 + Math.random()*15, jm:pickJm(), cb:cfg.opt.moveAnchor ? Math.floor(Math.random()*(cfg.N + 1)) : 0, th:(Math.random() - 0.5)*2.4};
+}
+function mutBridle(s, allowed){
+  const o = cfg.opt, H = cfg.stageH, R = o.reach, r = Math.random(), cl = (v, a, b) => Math.max(a, Math.min(b, v)), pick = a => a[Math.floor(Math.random()*a.length)];
+  if(r < 0.05) s.on = !s.on;
+  else if(r < 0.065) s.jm = pickJm();
+  else if(r < 0.08) s.cb = cfg.opt.moveAnchor ? Math.floor(Math.random()*(cfg.N + 1)) : 0;
+  else if(r < 0.12) s.th = cl(s.th + 0.25*gauss(), -1.45, 1.45);
+  else if(r < 0.15) s.mat = Math.random() < 0.3 ? 'string' : pick(allowed);
+  else if(r < 0.18) s.smat = pick(allowed);
+  else if(r < 0.28) s.strands = cl(s.strands + (Math.random() < 0.5 ? -1 : 1), 1, o.maxStrands);
+  else if(r < 0.38) s.sstr = cl(s.sstr + (Math.random() < 0.5 ? -1 : 1), 1, o.maxStrands);
+  else if(r < 0.48) s.ju = cl(s.ju + gauss(), -R, -0.5);
+  else if(r < 0.58) s.jv = cl(s.jv + gauss(), 0, H);
+  else if(r < 0.66) s.ay = cl(s.ay + gauss(), 0, H - 2);
+  else if(r < 0.74) s.ds = cl(s.ds*Math.exp(0.2*gauss()), 1, R);
+  else if(r < 0.82) s.lamM = cl(s.lamM + 0.2*gauss(), 1.05, 6);
+  else if(r < 0.88) s.Lm = cl(s.Lm*Math.exp(0.2*gauss()), 2, 80);
+  else if(r < 0.94) s.TmLbf = cl(s.TmLbf*Math.exp(0.2*gauss()), 0.5, 80);
+  else s.sL0 = cl(s.sL0*Math.exp(0.2*gauss()), 1, 60);
+}
+const XS = 41;
+function cost(bands){
+  const o = cfg.opt, tmp = {...cfg, bands};
+  const W = Engine.weight(cfg);
+  let se = 0, mxe = 0, pen = 0; const mx1 = bands.map(() => 0), mx2 = bands.map(() => 0);
+  for(let i=0;i<XS;i++){
+    const x = cfg.T*i/(XS-1); let A = 0;
+    bands.forEach((b, j) => {
+      const st = Engine.band(tmp, b, x); A += st.Q;
+      if(st.lam > mx1[j]) mx1[j] = st.lam; if(st.lamB > mx1[j]) mx1[j] = st.lamB; if(st.lam2 > mx2[j]) mx2[j] = st.lam2;
+      if(b.route === 'net'){ if(st.err) pen += 100; if(!st.stable) pen += 0.2; if(st.over > mx2[j]) mx2[j] = st.over; return; }
+      if(b.route === 'bridle'){ if(!st.stable) pen += 0.2; if(st.J[0] > -0.3) pen += 0.2 + (st.J[0] + 0.3); if(st.J[0] < -o.reach) pen += 0.2 + (-o.reach - st.J[0]); }
+    });
+    const e = (W - A)/cfg.drive/LBF - o.target; se += e*e; mxe = Math.max(mxe, Math.abs(e));
+  }
+  bands.forEach((b, j) => {
+    if(b.route === 'net'){ if(mx2[j] > 0) pen += 20*mx2[j]**2 + 1; return; }
+    if(b.route === 'bridle'){
+      if(b.mat !== 'string' && mx1[j] > MATS[b.mat].lmax) pen += 20*(mx1[j] - MATS[b.mat].lmax)**2 + 1;
+      const sm = MATS[b.smat]; if(mx2[j] > sm.lmax) pen += 20*(mx2[j] - sm.lmax)**2 + 1;
+      if(b.cd < 0.5) pen += 1 + (0.5 - b.cd); if(b.cd > o.reach) pen += 1 + (b.cd - o.reach);
+      if(b.cy < -2) pen += 1 + (-2 - b.cy); if(b.cy > cfg.stageH + 2) pen += 1 + (b.cy - cfg.stageH - 2);
+      pen += o.partCost*((b.mat === 'string' ? 0 : b.strands) + b.sstr);
+      return;
+    }
+    const m = MATS[b.mat], L0 = Engine.rest(b), space = b.route === 'cam' ? cfg.camSpace : cfg.space[b.gap];
+    if(b.lam0 > m.lmax) pen += 20*(b.lam0 - m.lmax)**2 + 1;
+    for(const it of (b.stack || [])){ const l = b.lam0*L0/it.L0; if(l > MATS[it.mat].lmax) pen += 20*(l - MATS[it.mat].lmax)**2 + 1; }
+    if(b.lam0 < 1) pen += 5;
+    if(b.lam0*L0 > space + 1e-6) pen += 0.5*(b.lam0*L0 - space) + 1;
+    pen += o.partCost*b.strands*(m.kind === 'band' ? b.chain : 1);
+  });
+  const rms = Math.sqrt(se/XS);
+  const base = o.objective === 'rms' ? rms : o.objective === 'max' ? mxe : rms + 0.5*mxe;
+  return base + pen;
+}
+function randGene(allowed, sl){
+  if(sl.route === 'bridle') return randBridle(allowed);
+  const o = cfg.opt, mk = allowed[Math.floor(Math.random()*allowed.length)];
+  return {on: Math.random() < 0.7, mat: mk, strands: 1 + Math.floor(Math.random()*o.maxStrands),
+    chain: 1 + Math.floor(Math.random()*o.maxChain), u: 0.4 + 0.6*Math.random(), lam0: 1.5 + Math.random()*(MATS[mk].lmax - 1.5),
+    reeve: (a => a[Math.floor(Math.random()*a.length)])(allowedRatios()), k0: 0.15 + Math.random()*0.9, gr: 0.8 + Math.random()*1.5, cg: 1 + Math.floor(Math.random()*5)};
+}
+function mutate(gen, allowed){
+  const o = cfg.opt, g = gen.map(s => ({...s})), i = Math.floor(Math.random()*g.length), s = g[i], r = Math.random();
+  if(s.kind === 'bridle'){ mutBridle(s, allowed); s.on = s.on || g.every(q => !q.on); return g; }
+  const clampI = (v, a, b) => Math.max(a, Math.min(b, v));
+  if(r < 0.08) s.on = !s.on;
+  else if(r < 0.16) s.mat = allowed[Math.floor(Math.random()*allowed.length)];
+  else if(r < 0.34) s.strands = clampI(s.strands + (Math.random() < 0.5 ? -1 : 1), 1, o.maxStrands);
+  else if(r < 0.44) s.chain = clampI(s.chain + (Math.random() < 0.5 ? -1 : 1), 1, o.maxChain);
+  else if(r < 0.60) s.u = Math.max(0.05, Math.min(1, s.u*Math.exp(0.25*gauss())));
+  else if(r < 0.82) s.lam0 = Math.max(1.0, Math.min(MATS[s.mat].lmax, s.lam0 + 0.25*gauss()));
+  else if(r < 0.86){ const a = allowedRatios(); s.reeve = a[Math.floor(Math.random()*a.length)]; }
+  else if(r < 0.93) s.k0 = Math.max(0.05, Math.min(4, s.k0*Math.exp(0.2*gauss())));
+  else if(r < 0.97) s.gr = Math.max(0.3, Math.min(5, s.gr*Math.exp(0.15*gauss())));
+  else s.cg = Math.max(1, Math.min(8, Math.round(s.cg + (Math.random() < 0.5 ? -1 : 1))));
+  if(Math.random() < 0.25){ // occasionally co-move strands and stretch so total force stays similar
+    const f = Math.exp(0.3*gauss()); s.strands = clampI(Math.round(s.strands*f), 1, o.maxStrands); }
+  s.on = s.on || g.every(q => !q.on);
+  return g;
+}
+function ratioKey(r){ return r < 1 ? r.toFixed(3).replace(/0+$/,'') : String(r); }
+function allowedRatios(){ const a = RATIOS.filter(r => cfg.opt.ratios[ratioKey(r)]); return a.length ? a : [1]; }
+function gauss(){ return Math.sqrt(-2*Math.log(Math.random() + 1e-12))*Math.cos(2*Math.PI*Math.random()); }
+let FIXED = [];
+function optimizeSA(opts = {}){
+  FIXED = cfg.bands.filter(b => b.route === 'net').concat(opts.extraFixed || []);
+  const slots = slotTemplate().filter(sl => !opts.onlyBridles || sl.route === 'bridle');
+  const allowed = MAT_KEYS.filter(k => cfg.opt.mats[k]);
+  if(!slots.length || !allowed.length){ $('optStat').textContent = 'Pick at least one location and one material.'; return; }
+  optRunning = true; $('runOpt').disabled = true; $('stopOpt').disabled = false;
+  const total = cfg.opt.iters, restarts = 8, per = Math.ceil(total/restarts);
+  let best = null, bestC = Infinity, it = 0, cur, curC, T0 = 1, rs = 0;
+  const startRestart = () => { cur = rs === 0 && best ? best : slots.map(sl => randGene(allowed, sl)); curC = cost(FIXED.concat(decode(cur, slots))); T0 = Math.max(0.2, curC*0.3); };
+  startRestart();
+  const step = () => {
+    if(!optRunning) return finish();
+    const t0 = performance.now();
+    while(performance.now() - t0 < 30 && it < total){
+      const local = it - rs*per, frac = local/per, temp = T0*Math.pow(0.002, frac);
+      const cand = mutate(cur, allowed), cc = cost(FIXED.concat(decode(cand, slots)));
+      if(cc < curC || Math.random() < Math.exp((curC - cc)/temp)){ cur = cand; curC = cc; }
+      if(curC < bestC){ bestC = curC; best = cur.map(s => ({...s})); }
+      it++;
+      if(it - rs*per >= per && rs < restarts - 1){ rs++; startRestart(); }
+    }
+    $('optBar').style.width = (100*it/total).toFixed(1) + '%';
+    $('optStat').textContent = `cost ${bestC.toFixed(3)} · ${it.toLocaleString()} / ${total.toLocaleString()}`;
+    cfg.bands = FIXED.concat(decode(best, slots)); buildBandsThrottled(); renderAll();
+    if(it < total) setTimeout(step, 0); else finish();
+  };
+  const finish = () => {
+    // polish continuous vars with pattern search
+    if(best){
+      let g = best.map(s => ({...s})), c = cost(FIXED.concat(decode(g, slots)));
+      for(let pass=0; pass<40; pass++){
+        let improved = false; const h = 0.08*Math.pow(0.9, pass);
+        for(let i=0;i<g.length;i++) for(const f of (g[i].kind === 'bridle' ? ['ju','jv','ay','ds','lamM','Lm','TmLbf','sL0','th'] : ['u','lam0','k0','gr'])) for(const sg of [1,-1]){
+          const t = g.map(s => ({...s})); t[i][f] = t[i][f]*(1 + sg*h);
+          if(f === 'u') t[i].u = Math.min(1, t[i].u); if(f === 'lam0' && t[i].kind !== 'bridle') t[i].lam0 = Math.min(MATS[t[i].mat].lmax, Math.max(1, t[i].lam0));
+          const tc = cost(FIXED.concat(decode(t, slots))); if(tc < c - 1e-9){ g = t; c = tc; improved = true; }
+        }
+        if(!improved && h < 0.002) break;
+      }
+      best = g; bestC = c; cfg.bands = FIXED.concat(decode(best, slots));
+      cfg.bands.forEach(b => { if(b.route === 'net') return; b.lam0 = +b.lam0.toFixed(3); b.L0 = +b.L0.toFixed(2); b.r0 = +(+b.r0).toFixed(3); b.r1 = +(+b.r1).toFixed(3); });
+    }
+    optRunning = false; $('runOpt').disabled = false; $('stopOpt').disabled = true;
+    $('optStat').textContent = `done · cost ${bestC.toFixed(3)}`; buildBands(); changed();
+    if(opts.onDone) opts.onDone(bestC);
+  };
+  setTimeout(step, 0);
+}
+
+/* ===================== SMART OPTIMIZER =====================
+   The pull of an element is exactly proportional to how many bands it has, so:
+   1. Library: every allowed element *shape* (location, material, ratio/cam, preload, length) with one band,
+      and its pull curve over the travel.
+   2. Selection: greedy forward selection + swap passes; for each candidate set the best band counts come from
+      a bounded non-negative least-squares fit (exact for the RMS objective).
+   3. Whole-number band counts, then a pattern-search polish of preload/length/cam radii on the real objective.
+   4. If side-pull bridles are enabled, they are annealed on top of the result.                                  */
+function nnlsBox(G, h, ub, iters = 300){
+  const k = h.length, n = new Array(k).fill(0);
+  for(let it=0; it<iters; it++){ let mv = 0;
+    for(let i=0;i<k;i++){ let r = h[i]; for(let j=0;j<k;j++) if(j !== i) r -= G[i][j]*n[j];
+      const v = Math.min(ub, Math.max(0, G[i][i] > 0 ? r/G[i][i] : 0)); mv = Math.max(mv, Math.abs(v - n[i])); n[i] = v; }
+    if(mv < 1e-7) break; }
+  return n;
+}
+function buildLibrary(){
+  const o = cfg.opt, allowed = MAT_KEYS.filter(k => o.mats[k]), ratios = allowedRatios(), lib = [];
+  const locs = [];
+  if(o.straight) for(let g=0; g<cfg.N; g++) if(o.gaps[g]) locs.push({key:'g'+g, route:'gap', gap:g, space:cfg.space[g]});
+  if(o.cam) locs.push({key:'cam', route:'cam', gap:0, space:cfg.camSpace});
+  const camGrid = []; for(const r0 of [0.25,0.4,0.6,0.9,1.3]) for(const gr of [1,1.5,2.2,3]) for(const cg of [1,2,3,4]) camGrid.push({r0, r1:Math.min(2, r0*gr), cg});
+  const xs = []; for(let i=0;i<XS;i++) xs.push(cfg.T*i/(XS-1));
+  const seen = new Set();
+  const add = (loc, b) => { const tmp = {...cfg, bands:[b]}; const c = xs.map(x => Engine.band(tmp, b, x).Q/LBF/cfg.drive);
+    if(!(c[0] > 1e-4)) return; const key = loc.key + c.map(v => v.toFixed(4)).join(','); if(seen.has(key)) return; seen.add(key);
+    lib.push({loc:loc.key, b, c, cc:c.reduce((a, v) => a + v*v, 0)}); };
+  for(const loc of locs) for(const mk of allowed){
+    const m = MATS[mk], lams = []; for(let l=1.5; l<=m.lmax + 1e-9; l += 0.25) lams.push(+l.toFixed(2));
+    const geos = loc.route === 'cam' ? camGrid : ratios.map(r => ({reeve:r}));
+    for(const geo of geos) for(const lam of lams){
+      const base = {route:loc.route, gap:loc.gap, mat:mk, strands:1, chain:1, reeve:1, r0:0.5, r1:0.5, cg:1, on:true, lam0:lam, ...geo};
+      if(m.kind === 'tube'){ for(const u of [0.35,0.5,0.65,0.8,1]){ const L0 = u*loc.space/lam; if(L0 >= 1.5) add(loc, {...base, L0:+L0.toFixed(2)}); } }
+      else for(let ch=1; ch<=o.maxChain; ch++){ if(lam*ch*m.L0 <= loc.space) add(loc, {...base, chain:ch, L0:8}); }
+    }
+  }
+  return {lib, locs};
+}
+/** The optimizer core, with no page code: returns the list of phases to run in order, and the state. */
+function smartPlan(stat){
+  const o = cfg.opt;
+  const nets = cfg.bands.filter(b => b.route === 'net');
+  if(!MAT_KEYS.some(k => o.mats[k])) throw new Error('Pick at least one material.');
+  const xs = []; for(let i=0;i<XS;i++) xs.push(cfg.T*i/(XS-1));
+  // pull still needed from the new elements at each height (lbf at the drive string)
+  const fixedTmp = {...cfg, bands:nets.filter(b => b.on)};
+  const t = xs.map(x => (Engine.weight(cfg) - Engine.at(fixedTmp, x).A)/cfg.drive/LBF - o.target);
+  const tt = t.reduce((a, v) => a + v*v, 0);
+  let L, locs, sel = [], selN = [], pool = new Set(); const alts = new Map();   // key -> {idx, n, rms}
+  const note = (idx, r) => { const key = idx.slice().sort((a, b) => a - b).join(','); if(!alts.has(key)) alts.set(key, {idx:idx.slice(), n:r.n, rms:r.rms}); };
+  const dot = (a, b) => { let s2 = 0; for(let i=0;i<a.length;i++) s2 += a[i]*b[i]; return s2; };
+  const fit = idx => { const G = idx.map(i => idx.map(j => i === j ? L[i].cc : dot(L[i].c, L[j].c))), h = idx.map(i => dot(L[i].c, t));
+    const n = nnlsBox(G, h, o.maxStrands); let e = tt; for(let i=0;i<idx.length;i++){ e -= 2*n[i]*h[i]; for(let j=0;j<idx.length;j++) e += n[i]*n[j]*G[i][j]; }
+    return {n, rms:Math.sqrt(Math.max(0, e)/XS)}; };
+  const locCount = (idx, key) => idx.filter(i => L[i].loc === key).length;
+  const phases = [];
+  // 1. library
+  phases.push(() => { ({lib:L, locs} = buildLibrary()); stat(`library: ${L.length.toLocaleString()} element shapes`, 0.1); if(!L.length) throw new Error('No element shapes fit: allow more locations, materials or ratios.'); });
+  // 2. greedy forward selection
+  const kMax = () => locs.length*o.slots;
+  let curRms = Math.sqrt(tt/XS);
+  const greedyStep = () => {
+    if(sel.length >= kMax()) return false;
+    let best = null; const scored = [];
+    for(let j=0;j<L.length;j++){ if(sel.includes(j) || locCount(sel, L[j].loc) >= o.slots) continue;
+      const r = fit(sel.concat([j])); scored.push([r.rms, j]); if(!best || r.rms < best.rms) best = {...r, j}; }
+    scored.sort((a, b) => a[0] - b[0]); scored.slice(0, 150).forEach(([, j]) => pool.add(j));
+    if(!sel.length) phases.singles = scored.slice(0, 20).map(([, j]) => j);
+    if(!best || curRms - best.rms < 0.005) return false;
+    sel.push(best.j); selN = best.n; curRms = best.rms; return true;
+  };
+  for(let k=0;k<8;k++) phases.push(() => { if(phases.done) return; if(!greedyStep()) phases.done = true; stat(`choosing elements · ${sel.length} picked · RMS ${curRms.toFixed(3)} lbf`, 0.15 + 0.06*k); });
+  // 3. swap refinement over the pool of strong candidates
+  for(let pass=0; pass<3; pass++) phases.push(() => {
+    let improved = true, rounds = 0;
+    while(improved && rounds++ < 4){ improved = false;
+      for(let a=0; a<sel.length; a++){ const rest = sel.filter((_, i) => i !== a);
+        let best = null; for(const j of pool){ if(sel.includes(j) || locCount(rest, L[j].loc) >= o.slots) continue;
+          const r = fit(rest.concat([j])); if(r.rms < curRms + 0.3) note(rest.concat([j]), r); if(r.rms < curRms - 1e-6 && (!best || r.rms < best.rms)) best = {...r, j, a}; }
+        if(best){ sel = rest.concat([best.j]); selN = best.n; curRms = best.rms; improved = true; } }
+      // also try dropping elements that do little
+      for(let a=sel.length-1; a>=0 && sel.length > 1; a--){ const rest = sel.filter((_, i) => i !== a), r = fit(rest); if(r.rms <= curRms + 0.002){ sel = rest; selN = r.n; curRms = r.rms; improved = true; } }
+    }
+    stat(`refining · RMS ${curRms.toFixed(3)} lbf`, 0.7 + 0.05*pass);
+  });
+  // 4. whole-number counts + polish on the real objective, from the best few candidate sets
+  let bands = [], bc = Infinity;
+  const total = bs => cost(nets.concat(bs));
+  const spaceOf = b => b.route === 'cam' ? cfg.camSpace : cfg.space[b.gap];
+  // tubes are tuned as (preload, fraction of the allowed run used) so the run-length limit is a simple box
+  const setU = (b, u) => { b.L0 = Math.max(1.5, Math.min(1, u)*spaceOf(b)/b.lam0); };
+  const getU = b => b.lam0*b.L0/spaceOf(b);
+  const polish = start => {
+    let bs = start.map(b => ({...b})), c = total(bs);
+    let improved = true;   // whole-number counts first
+    while(improved){ improved = false;
+      for(let i=0;i<bs.length;i++) for(const d of [1, -1]){ const nb = bs.map(b => ({...b})); nb[i].strands += d; if(nb[i].strands > o.maxStrands) continue;
+        const cand = nb[i].strands < 1 ? nb.filter((_, q) => q !== i) : nb; const c2 = total(cand); if(c2 < c - 1e-9){ bs = cand; c = c2; improved = true; break; } } }
+    for(let pass=0; pass<80; pass++){
+      let imp = false; const h = 0.08*Math.pow(0.9, pass);
+      for(let i=0;i<bs.length;i++){
+        const tube = MATS[bs[i].mat].kind === 'tube';
+        const keys = ['lam0'].concat(tube ? ['u'] : []).concat(bs[i].route === 'cam' ? ['r0','r1'] : []);
+        for(const kk of keys) for(const sg of [1, -1]){
+          const nb = bs.map(b => ({...b})), b = nb[i], u = tube ? getU(b) : 0;
+          if(kk === 'lam0'){ b.lam0 = Math.min(MATS[b.mat].lmax, Math.max(1.05, b.lam0*(1 + sg*h)));
+            if(tube) setU(b, u); else b.lam0 = Math.min(b.lam0, spaceOf(b)/Engine.rest(b)); }
+          else if(kk === 'u') setU(b, u*(1 + sg*h));
+          else b[kk] = Math.min(2, Math.max(0.25, b[kk]*(1 + sg*h)));
+          const c2 = total(nb); if(c2 < c - 1e-9){ bs = nb; c = c2; imp = true; } }
+        for(const d of [1, -1]){ const nb = bs.map(b => ({...b})); nb[i].strands += d; if(nb[i].strands < 1 || nb[i].strands > o.maxStrands) continue;
+          // when a band is added/removed, rescale preload so the total pull stays about the same
+          const f = (nb[i].strands - d)/nb[i].strands; if(f !== 1){ const tb = MATS[nb[i].mat].kind === 'tube', uu = tb ? getU(nb[i]) : 0; nb[i].lam0 = Math.min(MATS[nb[i].mat].lmax, Math.max(1.05, 1 + (nb[i].lam0 - 1)*f)); if(tb) setU(nb[i], uu); }
+          const c2 = total(nb); if(c2 < c - 1e-9){ bs = nb; c = c2; imp = true; } }
+      }
+      if(!imp && h < 0.002) break;
+    }
+    return {bs, c};
+  };
+  // diversity: grow each of the 20 best single elements greedily from the pool
+  phases.push(() => {
+    for(const j0 of (phases.singles || [])){
+      let set = [j0], r = fit(set); note(set, r);
+      while(set.length < kMax()){ let best = null;
+        for(const j of pool){ if(set.includes(j) || locCount(set, L[j].loc) >= o.slots) continue; const r2 = fit(set.concat([j])); if(!best || r2.rms < best.rms) best = {...r2, j}; }
+        if(!best || r.rms - best.rms < 0.005) break; set = set.concat([best.j]); r = best; note(set, r); }
+    }
+    stat('exploring alternatives…', 0.82);
+  });
+  phases.push(() => {
+    note(sel, {n:selN, rms:curRms});
+    const starts = [...alts.values()].sort((a, b) => a.rms - b.rms).slice(0, 14);
+    phases.starts = starts; phases.si = 0; stat(`polishing ${starts.length} candidate sets…`, 0.85);
+  });
+  for(let q=0;q<14;q++) phases.push(() => {
+    const st = phases.starts[q]; if(!st) return;
+    const start = st.idx.map((j, i) => ({...L[j].b, strands:Math.max(1, Math.round(st.n[i]))})).filter((b, i) => st.n[i] >= 0.5);
+    if(!start.length) return;
+    const r = polish(start); if(r.c < bc){ bc = r.c; bands = r.bs; }
+    stat(`polishing candidate ${q+1}/${phases.starts.length} · best cost ${bc.toFixed(3)}`, 0.85 + 0.01*q);
+  });
+  phases.push(() => {
+    bands.forEach(b => { b.lam0 = +b.lam0.toFixed(3); b.L0 = +b.L0.toFixed(2); b.r0 = +(+b.r0).toFixed(3); b.r1 = +(+b.r1).toFixed(3); });
+    cfg.bands = nets.concat(bands); bc = cost(cfg.bands);
+  });
+  return {phases, state: () => ({bands, bc, sel, selN, L, nets, o})};
+}
+function smartOptimize(){
+  const stat = (t, f) => { $('optStat').textContent = t; $('optBar').style.width = (100*f).toFixed(0) + '%'; };
+  let plan; try{ plan = smartPlan(stat); }catch(e){ $('optStat').textContent = e.message; return; }
+  optRunning = true; $('runOpt').disabled = true; $('stopOpt').disabled = false;
+  const phases = plan.phases;
+  let pi = 0;
+  const run = () => {
+    if(!optRunning){ finish(true); return; }
+    try{ phases[pi++](); }catch(e){ stat(e.message, 0); optRunning = false; $('runOpt').disabled = false; $('stopOpt').disabled = true; return; }
+    if(pi < phases.length) setTimeout(run, 0); else finish(false);
+  };
+  const finish = stopped => {
+    let {bands, sel, selN, L, nets, o} = plan.state();
+    if(!bands.length && sel.length){ bands = sel.map((j, i) => ({...L[j].b, strands:Math.max(1, Math.round(selN[i]))})); cfg.bands = nets.concat(bands); }
+    buildBands(); changed();
+    const msg = `${stopped ? 'stopped' : 'done'} · cost ${cost(cfg.bands).toFixed(3)} (${L ? L.length.toLocaleString() : 0} shapes checked)`;
+    if(o.bridle && !stopped){ stat(msg + ' · now adding side-pull bridles…', 0.95); optRunning = false;
+      optimizeSA({onlyBridles:true, extraFixed:bands, onDone:c => { stat(`done · cost ${c.toFixed(3)} with bridles`, 1); }}); return; }
+    optRunning = false; $('runOpt').disabled = false; $('stopOpt').disabled = true; stat(msg, 1);
+  };
+  setTimeout(run, 0);
+}
+function optimize(){ if(cfg.opt.method === 'anneal') optimizeSA(); else smartOptimize(); }
+let bbT = 0; function buildBandsThrottled(){ const n = performance.now(); if(n - bbT > 400){ bbT = n; buildBands(); } }
+$('runOpt').onclick = optimize;
+/* Tune: anneal only the value[min..max] numbers inside network elements; everything else stays as is. */
+function tuneNets(){
+  const nets = cfg.bands.filter(b => b.on && b.route === 'net' && netModel(b).ok);
+  const models = nets.map(b => netEdit(b)), vars = [];
+  nets.forEach((b, bi) => netVars(models[bi]).forEach(v => vars.push({b, bi, ...v})));
+  if(!vars.length){ $('optStat').textContent = 'No network has value[min..max] numbers to tune.'; return; }
+  optRunning = true; $('runOpt').disabled = true; $('tuneNet').disabled = true; $('stopOpt').disabled = false;
+  const get = () => vars.map(v => v.o[v.k]);
+  const set = vals => { vars.forEach((v, i) => v.o[v.k] = v.int ? Math.round(vals[i]) : +vals[i].toFixed(2)); nets.forEach((b, bi) => b.net = serializeNet(models[bi])); };
+  let cur = get(), cc = cost(cfg.bands), best = cur.slice(), bc = cc, it = 0; const total = Math.max(1500, Math.round(cfg.opt.iters/20));
+  const T0 = Math.max(0.1, cc*0.2);
+  const step = () => {
+    const t0 = performance.now();
+    while(optRunning && performance.now() - t0 < 40 && it < total){
+      const frac = it/total, cand = cur.slice(), nmove = Math.random() < 0.3 ? 2 : 1;
+      for(let q=0;q<nmove;q++){ const i = Math.floor(Math.random()*vars.length), v = vars[i], span = v.max - v.min;
+        cand[i] = Math.min(v.max, Math.max(v.min, cand[i] + span*(0.2*(1 - frac) + 0.01)*gauss())); if(v.int) cand[i] = Math.round(cand[i]); }
+      set(cand); const c2 = cost(cfg.bands);
+      if(c2 < cc || Math.random() < Math.exp((cc - c2)/(T0*Math.pow(0.003, frac)))){ cur = cand; cc = c2; if(cc < bc){ bc = cc; best = cur.slice(); } }
+      it++;
+    }
+    set(best);
+    $('optBar').style.width = (100*it/total).toFixed(1) + '%'; $('optStat').textContent = `tuning network · cost ${bc.toFixed(3)} · ${it}/${total}`;
+    buildBandsThrottled(); renderAll();
+    if(optRunning && it < total) setTimeout(step, 0);
+    else { optRunning = false; $('runOpt').disabled = false; $('tuneNet').disabled = false; $('stopOpt').disabled = true; $('optStat').textContent = `network tuned · cost ${bc.toFixed(3)}`; buildBands(); changed(); }
+    set(cur); if(!optRunning || it >= total) set(best);
+  };
+  setTimeout(step, 0);
+}
+$('stopOpt').onclick = () => { optRunning = false; };
+$('tuneNet').onclick = tuneNets;
+
+/* ===================== RIG EDITOR ===================== */
+const ED_HELP = {
+  move: 'Drag a point to move its attachment; the graphs update live. Click a point or a line to edit its details below.',
+  point: 'Click to add a point. It attaches to whichever stage you click on (the top-most one there), or to the base/chassis if you click outside the lift. Shift-click makes a free point (a ring or knot the sim positions itself).',
+  band: 'Click points in order along the path the band takes (inner points act as pulleys). Click the last point again, or press Finish, to create it.',
+  string: 'Click points in order along the string\'s path (inner points act as pulleys). Click the last point again, or press Finish, to create it.',
+  delete: 'Click a point (removes it and any line using it) or a line to delete it.'
+};
+function netIndices(){ return cfg.bands.map((b, i) => b.route === 'net' ? i : -1).filter(i => i >= 0); }
+function edSync(){
+  const sel = $('edNet'), idx = netIndices();
+  sel.innerHTML = idx.map(i => `<option value="${i}">Edit E${i+1} (network)</option>`).join('') + '<option value="new">+ New network</option>';
+  if(!idx.includes(ED.bi)) ED.bi = idx.length ? idx[0] : -1;
+  sel.value = ED.bi >= 0 ? String(ED.bi) : 'new';
+  $('edTools').style.display = ED.on ? 'inline-flex' : 'none'; $('edHelp').style.display = ED.on ? 'block' : 'none';
+  $('edNet').style.display = ED.on ? '' : 'none';
+  $('edTools').querySelectorAll('button').forEach(bt => bt.classList.toggle('pri', bt.dataset.t === ED.tool));
+  $('edHelp').textContent = ED_HELP[ED.tool];
+  edPanel();
+}
+function edNewNet(){ cfg.bands.push({route:'net', gap:0, mat:'string', strands:1, chain:1, L0:1, lam0:1, reeve:1, r0:0.5, r1:0.5, on:true, net:NET_PRESETS.empty}); ED.bi = cfg.bands.length - 1; buildBands(); }
+$('edOn').onchange = e => { ED.on = e.target.checked; if(ED.on && ED.bi < 0){ const idx = netIndices(); if(idx.length) ED.bi = idx[0]; else edNewNet(); } ED.sel = null; ED.path = []; edSync(); renderAll(); };
+$('edNet').onchange = e => { if(e.target.value === 'new') edNewNet(); else ED.bi = +e.target.value; ED.sel = null; ED.path = []; edSync(); changed(); };
+$('edTools').querySelectorAll('button').forEach(bt => bt.onclick = () => { ED.tool = bt.dataset.t; ED.path = []; edSync(); renderAll(); });
+const edB = () => cfg.bands[ED.bi];
+function canvasXY(e){ const r = $('liftCv').getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
+function edHitPt(x, y){ let best = null, bd = 9; for(const h of HIT) if(h.type === 'pt'){ const d = Math.hypot(h.x - x, h.y - y); if(d < bd){ bd = d; best = h; } } return best; }
+function edHitSeg(x, y){ let best = null, bd = 7;
+  for(const h of HIT) if(h.type === 'seg') for(let i=0;i<h.pts.length-1;i++){ const [ax, ay] = h.pts[i], [bx, by] = h.pts[i+1], dx = bx - ax, dy = by - ay, L2 = dx*dx + dy*dy || 1;
+    const t = Math.max(0, Math.min(1, ((x - ax)*dx + (y - ay)*dy)/L2)), d = Math.hypot(ax + t*dx - x, ay + t*dy - y); if(d < bd){ bd = d; best = h; } }
+  return best; }
+function edBodyAt(x, y){ const V = VIEW; for(let k=cfg.N;k>=0;k--){ const xl = V.left(k); if(x >= xl && x <= xl + V.colW && y <= V.Y(V.bot(k)) && y >= V.Y(V.top(k))) return k; } return 0; }
+const snap = v => Math.round(v*4)/4;
+/** canvas pixel -> point coordinates on a body (or absolute for free points) */
+function edLocal(x, y, body){ const V = VIEW; if(body < 0) return [snap((x - V.left(0))/V.s), snap((V.ground - y)/V.s)];
+  return [snap((x - V.left(body))/V.s), snap((V.ground - y)/V.s - V.bot(body))]; }
+let edRaf = 0;
+function edLive(){ cancelAnimationFrame(edRaf); edRaf = requestAnimationFrame(() => { renderAll(true); edPanel(); }); }
+function edFinishPath(){
+  const b = edB(); if(!b || ED.path.length < 2){ ED.path = []; renderAll(); return; }
+  const m = netEdit(b), st = Engine.band(cfg, b, 0);
+  // path length now (lift down), for sensible defaults
+  const z = st.z || m.z0, pos = nm => Engine.netPos(m, nm, 0, z.length === m.z0.length ? z : m.z0);
+  let L = 0; for(let i=0;i<ED.path.length-1;i++){ const a = pos(ED.path[i]), c = pos(ED.path[i+1]); L += Math.hypot(c[0] - a[0], c[1] - a[1]); }
+  if(ED.tool === 'band') m.segs.push({kind:'band', items:[{mat:'t18', strands:1, rest:+(L/3).toFixed(2), sr:null, rr:null}], str:0, strR:null, path:ED.path.slice()});
+  else m.segs.push({kind:'string', items:[], str:+L.toFixed(2), strR:null, path:ED.path.slice()});
+  netCommit(b, m); ED.sel = {type:'seg', k:m.segs.length - 1}; ED.path = []; buildBands(); changed(); edPanel();
+}
+$('liftCv').addEventListener('pointerdown', e => {
+  if(!ED.on || !edB()) return;
+  const [x, y] = canvasXY(e), b = edB(), hp = edHitPt(x, y);
+  if(ED.tool === 'move'){
+    if(hp){ ED.sel = {type:'pt', name:hp.name}; ED.drag = hp.name; $('liftCv').setPointerCapture(e.pointerId); }
+    else { const hs = edHitSeg(x, y); ED.sel = hs ? {type:'seg', k:hs.k} : null; }
+    edPanel(); renderAll(true);
+  } else if(ED.tool === 'point'){
+    const m = netEdit(b); let n = 1; while(m.pts['P' + n]) n++; const name = 'P' + n;
+    const body = e.shiftKey ? -1 : edBodyAt(x, y), [u, v] = edLocal(x, y, body);
+    m.pts[name] = {name, body, u, v, ur:null, vr:null}; m.order.push(name);
+    netCommit(b, m); ED.sel = {type:'pt', name}; buildBands(); changed(); edPanel();
+  } else if(ED.tool === 'band' || ED.tool === 'string'){
+    if(hp){ if(ED.path[ED.path.length - 1] === hp.name) edFinishPath(); else { ED.path.push(hp.name); edPanel(); renderAll(true); } }
+    else if(ED.path.length >= 2) edFinishPath(); else { ED.path = []; edPanel(); renderAll(true); }
+  } else if(ED.tool === 'delete'){
+    const m = netEdit(b);
+    if(hp){ delete m.pts[hp.name]; m.order = m.order.filter(n => n !== hp.name); m.segs = m.segs.filter(sg => !sg.path.includes(hp.name)); }
+    else { const hs = edHitSeg(x, y); if(!hs) return; m.segs.splice(hs.k, 1); }
+    m.free = m.order.filter(n => m.pts[n].body < 0); netCommit(b, m); ED.sel = null; buildBands(); changed(); edPanel();
+  }
+});
+$('liftCv').addEventListener('pointermove', e => {
+  if(!ED.on) return; const [x, y] = canvasXY(e); ED.mouse = [x, y];
+  if(ED.drag){ const b = edB(), m = netEdit(b), p = m.pts[ED.drag]; if(!p) return;
+    const [u, v] = edLocal(x, y, p.body); if(u === p.u && v === p.v) return; p.u = u; p.v = v; netCommit(b, m); save(); edLive(); }
+  else if(ED.path.length) edLive();
+});
+$('liftCv').addEventListener('pointerup', () => { if(ED.drag){ ED.drag = null; buildBands(); changed(); } });
+window.addEventListener('keydown', e => { if(!ED.on) return; if(e.key === 'Escape'){ ED.path = []; renderAll(true); edPanel(); } if(e.key === 'Enter' && ED.path.length >= 2) edFinishPath(); });
+
+function edPanel(){
+  const P = $('edPanel'); const b = edB();
+  if(!ED.on || !b){ P.style.display = 'none'; return; }
+  if(document.activeElement && P.contains(document.activeElement) && ED.drag === null && P.dataset.key === JSON.stringify(ED.sel)) { edPanelValues(); return; }
+  P.style.display = 'block'; P.innerHTML = ''; P.dataset.key = JSON.stringify(ED.sel);
+  const m = netEdit(b);
+  const hd = document.createElement('div'); hd.className = 'hd'; P.appendChild(hd);
+  if(ED.path.length){ hd.textContent = `New ${ED.tool}: ${ED.path.join(' → ')}`;
+    const r = document.createElement('div'); r.className = 'ctl'; r.innerHTML = '<button class="pri">Finish</button><button>Cancel</button>';
+    r.children[0].onclick = edFinishPath; r.children[1].onclick = () => { ED.path = []; edPanel(); renderAll(true); }; P.appendChild(r); return; }
+  if(!m.ok){ hd.textContent = 'This network has an error: ' + m.err; return; }
+  if(!ED.sel){ hd.textContent = `E${ED.bi+1}: ${m.order.length} points, ${m.segs.length} lines. Click something to edit it.`; return; }
+  const commit = (fn, rebuild) => { const mm = netEdit(b); fn(mm); netCommit(b, mm); save(); if(rebuild){ buildBands(); changed(); edPanel(); } else edLive(); };
+  const num = (label, get, set, unit, step) => { const r = numRow(label, get, v => commit(mm => set(mm, v)), unit, step, -1e6, 1e6); r.querySelector('input').dataset.live = label; return r; };
+  if(ED.sel.type === 'pt'){
+    const p = m.pts[ED.sel.name]; if(!p){ ED.sel = null; edPanel(); return; }
+    hd.textContent = `Point ${p.name}`;
+    const bodies = [[-1, 'free (sim positions it)'], [0, 'base / chassis']]; for(let k=1;k<=cfg.N;k++) bodies.push([k, 'stage ' + k]);
+    P.appendChild(selRow('Attached to', bodies, () => p.body, v => commit(mm => {
+      const q = mm.pts[p.name], st = Engine.band(cfg, b, curX); const old = st.m && st.m.ok && st.m.pts[p.name] ? Engine.netPos(st.m, p.name, curX, st.z) : [q.u, q.v];
+      const nb = +v; q.body = nb; mm.free = mm.order.filter(n => mm.pts[n].body < 0);
+      if(nb < 0){ q.u = snap(old[0]); q.v = snap(old[1]); } else { q.u = snap(old[0] - nb*cfg.rail); q.v = snap(old[1] - nb*(0.75 + curX)); }
+    }, true)));
+    P.appendChild(num(p.body < 0 ? 'Start guess sideways (from base rail)' : 'Sideways from its rail (− = out)', () => p.u, (mm, v) => mm.pts[p.name].u = v, 'in', 0.25));
+    P.appendChild(num(p.body < 0 ? 'Start guess height (from ground)' : 'Up from its stage\'s bottom', () => p.v, (mm, v) => mm.pts[p.name].v = v, 'in', 0.25));
+    const rn = document.createElement('div'); rn.className = 'row'; rn.innerHTML = '<label>Rename</label><input type="text" style="width:80px">';
+    const ti = rn.querySelector('input'); ti.value = p.name;
+    ti.onchange = () => { const nn = ti.value.trim().replace(/\s+/g, ''); if(!nn || nn === p.name) return; commit(mm => { if(mm.pts[nn]) return; const q = mm.pts[p.name]; delete mm.pts[p.name]; q.name = nn; mm.pts[nn] = q;
+      mm.order = mm.order.map(n => n === p.name ? nn : n); mm.free = mm.order.filter(n => mm.pts[n].body < 0); mm.segs.forEach(sg => sg.path = sg.path.map(n => n === p.name ? nn : n)); }, true); ED.sel = {type:'pt', name:nn}; edPanel(); };
+    P.appendChild(rn);
+  } else {
+    const sg = m.segs[ED.sel.k]; if(!sg){ ED.sel = null; edPanel(); return; }
+    const k = ED.sel.k, st = Engine.band(cfg, b, curX), sr = st.segs && st.segs[k];
+    hd.textContent = `${sg.kind === 'band' ? 'Band stack' : 'String'}: ${sg.path.join(' → ')}`;
+    const info = document.createElement('div'); info.className = 'note'; info.dataset.live = 'info'; P.appendChild(info);
+    if(sg.kind === 'band'){
+      sg.items.forEach((it, j) => {
+        const box = document.createElement('div'); box.style.cssText = 'border-left:3px solid var(--line);padding-left:6px;margin:4px 0';
+        box.appendChild(selRow(`Band ${j+1} material`, MAT_KEYS.map(kk => [kk, MATS[kk].name]), () => it.mat, v => commit(mm => { const t = mm.segs[k].items[j]; t.mat = v; if(MATS[v].kind === 'band') t.rest = MATS[v].L0; }, true)));
+        box.appendChild(num('Count side by side', () => it.strands, (mm, v) => mm.segs[k].items[j].strands = Math.max(1, Math.round(v)), '', 1));
+        box.appendChild(num('Rest length (any length)', () => it.rest, (mm, v) => mm.segs[k].items[j].rest = Math.max(0.1, v), 'in', 0.25));
+        if(MATS[it.mat].kind === 'band'){ const q = document.createElement('div'); q.className = 'ctl';
+          q.innerHTML = `<span class="note">Quick set:</span>` + [1,2,3,4].map(n => `<button data-n="${n}">${n}× ${MATS[it.mat].L0}"</button>`).join('');
+          q.querySelectorAll('button').forEach(bt => bt.onclick = () => commit(mm => mm.segs[k].items[j].rest = +bt.dataset.n*MATS[it.mat].L0, true)); box.appendChild(q); }
+        if(sg.items.length > 1){ const del = document.createElement('button'); del.textContent = 'Remove from stack'; del.onclick = () => commit(mm => mm.segs[k].items.splice(j, 1), true); box.appendChild(del); }
+        P.appendChild(box);
+      });
+      const add = document.createElement('button'); add.textContent = '+ Stack another band on this line';
+      add.onclick = () => commit(mm => { const f = mm.segs[k].items[0]; mm.segs[k].items.push({mat:f.mat, strands:1, rest:f.rest, sr:null, rr:null}); }, true); P.appendChild(add);
+      P.appendChild(num('String in series', () => sg.str, (mm, v) => mm.segs[k].str = Math.max(0, v), 'in', 0.25));
+      const pre = document.createElement('div'); pre.className = 'row'; pre.innerHTML = '<label>Set preload: band 1 stretch with lift down</label><input type="number" step="0.1" value="3" style="width:60px"><button>Set</button>';
+      pre.querySelector('button').onclick = () => { const lam = parseFloat(pre.querySelector('input').value); const s0 = Engine.band(cfg, b, 0).segs[k];
+        commit(mm => mm.segs[k].str = Math.max(0, +(s0.L - lam*mm.segs[k].items[0].rest).toFixed(2)), true); };
+      P.appendChild(pre);
+    } else {
+      P.appendChild(num('String length', () => sg.str, (mm, v) => mm.segs[k].str = Math.max(0.1, v), 'in', 0.25));
+      const taut = document.createElement('button'); taut.textContent = 'Make it just taut at this height';
+      taut.onclick = () => commit(mm => mm.segs[k].str = +sr.L.toFixed(2), true); P.appendChild(taut);
+    }
+  }
+  edPanelValues();
+}
+function edPanelValues(){
+  const b = edB(); if(!b || !ED.sel || ED.sel.type !== 'seg') return;
+  const st = Engine.band(cfg, b, curX), sr = st.segs && st.segs[ED.sel.k], info = $('edPanel').querySelector('[data-live="info"]');
+  if(!sr || !info) return;
+  const m = netModel(b), sg = m.segs[ED.sel.k], over = sg ? sg.items.filter((it, j) => sr.lams[j] > MATS[it.mat].lmax) : [];
+  info.textContent = `At this height: path ${sr.L.toFixed(2)}", tension ${(sr.T/LBF).toFixed(2)} lbf` + (sr.lams && sr.lams.length ? `, stretch ${sr.lams.map(l => l.toFixed(2) + '×').join(' / ')}` : '')
+    + (over.length ? `  ⚠ ${over.map(it => MATS[it.mat].name).join(', ')} past its ${MATS[over[0].mat].lmax}× limit: lengthen it or add string` : '');
+  info.style.color = over.length ? '#e03131' : '';
+}
+
+/* ===================== CALIBRATION ===================== */
+$('calFit').onclick = () => {
+  const k = $('calMat').value, L0 = parseFloat($('calL0').value), m = MATS[k];
+  const pts = $('calData').value.split('\n').map(l => l.split(/[ ,\t]+/).map(parseFloat)).filter(p => p.length >= 2 && isFinite(p[0]) && isFinite(p[1]));
+  if(!pts.length || !(L0 > 0)){ $('calOut').textContent = 'Need a rest length and at least one data pair.'; return; }
+  const old = m.scale; m.scale = 1; let num = 0, den = 0;
+  for(const [len, f] of pts){ const p = Engine.tension(k, len/L0)/LBF; num += p*f; den += p*p; }
+  if(den <= 0){ m.scale = old; $('calOut').textContent = 'All points are at or below rest length.'; return; }
+  m.scale = num/den; cfg.calib = cfg.calib || {}; cfg.calib[k] = m.scale;
+  $('calOut').textContent = `${m.name}: stiffness ×${m.scale.toFixed(3)} of the default.`; changed();
+};
+function applyCalib(){ registerCustomMats(); for(const k of MAT_KEYS) MATS[k].scale = (cfg.calib && cfg.calib[k]) || 1; }
+$('calMat').onchange = () => { const m = MATS[$('calMat').value]; if(m.kind === 'band') $('calL0').value = m.L0; };
+
+/* ===================== MEASURED MATERIALS UI ===================== */
+function buildMeasured(){
+  const box = $('measList'); box.innerHTML = '';
+  (cfg.customMats || []).forEach((cm, i) => {
+    const d = document.createElement('div'); d.className = 'band';
+    const apply = () => { registerCustomMats(); save(); buildForms(); };
+    const row = (label, html) => { const r = document.createElement('div'); r.className = 'row'; r.innerHTML = `<label>${label}</label>` + html; d.appendChild(r); return r; };
+    const hd = document.createElement('div'); hd.className = 'hd'; hd.innerHTML = `<input type="text" style="flex:1"><button title="remove">×</button>`; d.appendChild(hd);
+    hd.querySelector('input').value = cm.name; hd.querySelector('input').onchange = e => { cm.name = e.target.value; apply(); };
+    hd.querySelector('button').onclick = () => { cfg.customMats.splice(i, 1); apply(); };
+    const u = row('Units (length, force)', `<select><option>cm</option><option>mm</option><option>in</option></select><select><option>N</option><option>lbf</option><option>kgf</option></select>`);
+    const [su, sf] = u.querySelectorAll('select'); su.value = cm.lenUnit; sf.value = cm.forceUnit;
+    su.onchange = () => { cm.lenUnit = su.value; apply(); }; sf.onchange = () => { cm.forceUnit = sf.value; apply(); };
+    const r1 = row('Rest (unstretched) length', `<input type="number" step="0.1" style="width:70px">`); r1.querySelector('input').value = cm.rest;
+    r1.querySelector('input').onchange = e => { cm.rest = parseFloat(e.target.value); apply(); };
+    const r2 = row('Max stretch to allow (0 = last data point)', `<input type="number" step="0.1" style="width:70px">`); r2.querySelector('input').value = cm.lmax || 0;
+    r2.querySelector('input').onchange = e => { cm.lmax = parseFloat(e.target.value) || 0; apply(); };
+    const n = document.createElement('div'); n.className = 'note'; n.textContent = 'One "length, force" pair per line, measured on one piece of the stock:'; d.appendChild(n);
+    const ta = document.createElement('textarea'); ta.rows = 6; ta.value = cm.data; ta.onchange = () => { cm.data = ta.value; apply(); }; d.appendChild(ta);
+    const msg = document.createElement('div'); msg.className = 'note'; const m = MATS[cm.key];
+    if(cm._err){ msg.style.color = '#e03131'; msg.textContent = 'Error: ' + cm._err; }
+    else if(m){ msg.textContent = `${m.table.xs.length} points, stretch 1.00× to ${m.lmaxData.toFixed(2)}×. Use it as "${m.name}" in any element, or as "${cm.key}" in network text. Force for any cut length scales by stretch (length ÷ rest length).`; }
+    d.appendChild(msg); box.appendChild(d);
+  });
+}
+$('addMeas').onclick = () => { cfg.customMats = cfg.customMats || []; let n = 1; while(cfg.customMats.some(c => c.key === 'm_' + n)) n++;
+  cfg.customMats.push({key:'m_' + n, name:'Measured material ' + n, lenUnit:'cm', forceUnit:'N', rest:10, lmax:0, data:'10, 0\n15, 2\n20, 3.5'}); registerCustomMats(); save(); buildForms(); };
+
+/* ===================== SAVE / LOAD ===================== */
+$('cfgExport').onclick = () => { $('cfgText').value = JSON.stringify(cfg); };
+$('cfgImport').onclick = () => { try{ cfg = fixCfg(JSON.parse($('cfgText').value)); applyCalib(); buildForms(); }catch(e){ $('cfgText').value = 'Could not read that: ' + e.message; } };
+$('cfgReset').onclick = () => { cfg = DEFAULT(); applyCalib(); buildForms(); };
+$('copySheet').onclick = () => { navigator.clipboard.writeText($('sheet').textContent).catch(() => {}); };
+
+/* ===================== ANIMATION ===================== */
+let playing = false, ph = 0, lastT = 0;
+$('hSlider').oninput = e => { curX = cfg.T*e.target.value/1000; renderAll(); };
+$('play').onclick = () => { playing = !playing; $('play').textContent = playing ? '❚❚ Pause' : '▶ Cycle'; lastT = performance.now(); if(playing) requestAnimationFrame(anim); };
+function anim(t){
+  if(!playing) return; ph += (t - lastT)/4000; lastT = t;
+  curX = cfg.T*(0.5 - 0.5*Math.cos(2*Math.PI*ph)); drawLift(); readout();
+  $('hSlider').value = Math.round(1000*curX/cfg.T); $('hTxt').textContent = (cfg.N*curX).toFixed(1) + ' in';
+  if(Math.floor(t/120) !== Math.floor((t - 16)/120)) renderAll();
+  requestAnimationFrame(anim);
+}
+window.addEventListener('resize', () => changed());
+applyCalib(); buildForms();
+</script>
+</body>
+</html>
